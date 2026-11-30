@@ -29,7 +29,24 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: ZGCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(ZGBinary(coordinator, entry, *b) for b in BINARY)
+    if coordinator.is_scatter:
+        # 散字段机型：逐从机压缩机运行 + 云端在线
+        scatter_binary = [
+            ("compressor_running", "压缩机运行", "compressor_running",
+             BinarySensorDeviceClass.RUNNING, None),
+        ]
+        for n in range(2, 9):
+            scatter_binary.append((
+                f"compressor_running_s{n}", f"从机{n} 压缩机运行",
+                f"compressor_running_s{n}", BinarySensorDeviceClass.RUNNING, None,
+            ))
+        scatter_binary.append((
+            "cloud_online", "云端在线", "online",
+            BinarySensorDeviceClass.CONNECTIVITY, EntityCategory.DIAGNOSTIC,
+        ))
+        async_add_entities(ZGBinary(coordinator, entry, *b) for b in scatter_binary)
+    else:
+        async_add_entities(ZGBinary(coordinator, entry, *b) for b in BINARY)
 
 
 class ZGBinary(CoordinatorEntity[ZGCoordinator], BinarySensorEntity):

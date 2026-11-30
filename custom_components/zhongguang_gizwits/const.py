@@ -110,3 +110,101 @@ EXV_KEYS = [
 # 云端只有这一位（待机水泵亮时它为0）→ 云端不镜像第3页，这位随压缩机组一起开关；变化即报，是最准的启停沿
 RUN_REQUEST_BYTE = 0
 RUN_REQUEST_MASK = 0x04
+
+# ---------------------------------------------------------------------------
+# 散字段机型（新一代主控板）
+# ---------------------------------------------------------------------------
+# 这类设备的 product_key 不在打包 hex 机型之列。数据点以「具名标量」上报，
+# 值已经是物理量（温度就是 °C），不需要 ×0.1 缩放。
+# 用 product_key 识别，避免误判；未登记的机型仍走原来的打包 hex 分支。
+SCATTER_PRODUCT_KEYS = {"2deb4968b90941e1a90efc0f691bf69d"}
+
+# 传感器定义格式：(key, 名称, 原始字段名, kind, 默认启用, 备注)
+# kind: temp / volt / freq / steps / raw / pressure
+# 字段名中的 {N} 会展开为从机编号 1..8，实现 8 台从机全覆盖。
+# value 已是物理量（温度即 °C），无需缩放。
+# 备注标「待确认」的含义尚未用线控器面板逐项核对，按英文命名推测接入。
+
+# 从机级字段模板（每台从机 62 个字段，结构一致）
+_SCATTER_SLV_TEMPLATE = [
+    ("outdoor_temp",       "室外环境温度",    "Tao",            "temp",  True,  ""),
+    ("discharge_temp",     "排气温度",        "C1_Td",          "temp",  True,  ""),
+    ("suction_temp",       "吸气温度",        "C1_Ts",          "temp",  True,  "含义待线控器确认"),
+    ("condensing_temp",    "冷凝温度",        "C1_Tc",          "temp",  False, "含义待线控器确认"),
+    ("evap_defrost_temp",  "蒸发/除霜温度",   "C1_Tdef",        "temp",  False, "含义待线控器确认"),
+    ("discharge_sat_temp", "排气饱和温度",    "Pd_t",           "temp",  True,  "含义待线控器确认"),
+    ("ipm_temp",           "IPM 模块温度",    "PimTemp1",       "temp",  False, ""),
+    ("driver_temp",        "驱动板温度",      "DriverTemp1",    "temp",  False, ""),
+    ("ac_in_temp",         "电控进风温度",    "TinAC",          "temp",  False, "含义待确认"),
+    ("ac_out_temp",        "电控出风温度",    "ToutAC",         "temp",  False, "含义待确认"),
+    ("compressor_freq",    "压缩机频率",      "CompRunFreq",    "freq",  True,  ""),
+    ("comp_phase_current", "压缩机相电流",    "CompPhaseI1",    "raw",   False, "单位待确认"),
+    ("exv_heat_steps",     "制热阀 EXV 步数", "C1_ExvHotSteb",  "steps", True,  ""),
+    ("exv_cool_steps",     "制冷阀 EXV 步数", "C1_ExvColdSteb", "steps", False, ""),
+    ("fan1_speed",         "直流风机1转速",   "DcFan1Spd1",     "raw",   False, ""),
+    ("fan2_speed",         "直流风机2转速",   "DcFan2Spd1",     "raw",   False, ""),
+    ("busbar_voltage",     "母线电压",        "BusbarU1",       "volt",  False, "量程待确认"),
+    ("ac_input_voltage",   "交流输入电压",    "InAcU1",         "volt",  False, "量程待确认，非标准电压"),
+    ("ac_input_current",   "交流输入电流",    "InAcI1",         "raw",   False, "单位待确认"),
+    ("four_way",           "四通阀",          "FourWay",        "raw",   False, "0/1 状态，含义待确认"),
+    ("water_pump_ac",      "交流水泵",        "_ACPump",        "raw",   False, "0/1 状态"),
+    ("water_pump_dc",      "直流水泵",        "DCPump",         "raw",   False, "0/1 状态"),
+    ("exv_hydraulic",      "电子膨胀阀开度",  "EviHydSteb",     "steps", False, "含义待确认"),
+]
+
+# 整机级字段（无从机前缀）
+_SCATTER_GLOBAL_TEMPLATE = [
+    ("panel_room_temp",    "线控器室内温度",  "Data_RoomTemp",      "temp", True,  ""),
+    ("in_water_temp",      "进水温度",        "Data_InWaterTemp",   "temp", False, ""),
+    ("tank_temp",          "水箱温度",        "Data_TankTemp",      "temp", False, ""),
+    ("room_setpoint",      "室内设定温度",    "Para_RoomSetTemp",   "temp", False, "设定值（只读展示）"),
+    ("heat_setpoint",      "制热设定水温",    "Para_HeatSetTemp",   "temp", False, "设定值（只读展示）"),
+    ("cool_setpoint",      "制冷设定水温",    "Para_ColdSetTemp",   "temp", False, "设定值（只读展示）"),
+    ("tank_setpoint",      "水箱设定温度",    "Para_WaterTankSetTemp", "temp", False, "设定值（只读展示）"),
+]
+
+def _build_scatter_sensors() -> list[tuple[str, str, str, str, bool, str]]:
+    """展开从机模板为 8 台 + 整机字段。"""
+    out: list[tuple[str, str, str, str, bool, str]] = []
+    for n in range(1, 9):
+        for key, name, field, kind, enabled, note in _SCATTER_SLV_TEMPLATE:
+            # 从机1 不加编号后缀，保持与旧版 unique_id 兼容；从机2..8 加 _sN
+            suffix = "" if n == 1 else f"_s{n}"
+            # 未接入的从机默认禁用，避免大量"未知"实体刷屏；接入后再手动启用
+            eff_enabled = enabled if n == 1 else False
+            out.append((f"{key}{suffix}", f"从机{n} {name}",
+                        f"Slv{n}_{field}", kind, eff_enabled, note))
+    for key, name, field, kind, enabled, note in _SCATTER_GLOBAL_TEMPLATE:
+        out.append((key, name, field, kind, enabled, note))
+    return out
+
+SCATTER_SENSORS = _build_scatter_sensors()
+
+# 未接从机 / 无效数据时设备上报的哨兵值，解析时跳过
+SCATTER_INVALID_VALUES = {-50, -500}
+
+SCATTER_SUPERHEAT_KEY = "discharge_superheat"  # 复用已有 key，保持 unique_id 稳定（从机1）
+SCATTER_SUPERHEAT_NAME = "排气过热度"
+
+def build_superheat_keys() -> list[tuple[str, str, bool]]:
+    """每从机的排气过热度 (key, 名称, 默认启用)。从机1 用旧 key，其余加 _sN。"""
+    out = [(SCATTER_SUPERHEAT_KEY, "排气过热度", True)]
+    for n in range(2, 9):
+        out.append((f"{SCATTER_SUPERHEAT_KEY}_s{n}", f"从机{n} {SCATTER_SUPERHEAT_NAME}", False))
+    return out
+
+SCATTER_SUPERHEAT_KEYS = build_superheat_keys()
+
+# --- 散字段机型的控制字段（基于诊断数据推断，未经线控器实测）---
+# 依据：诊断快照中 Cmd_Power=1(开机)、Para_Mode=2、Para_HeatSetTemp=20(有效)、
+# Para_ColdSetTemp=-15(无效占位，低于 Para_ColdSetTempMin=10) → 推断当前为制热。
+# 若实测与推断不符，只需改这里两处映射，无需动协调器逻辑。
+SCATTER_CTRL_POWER = "Cmd_Power"
+SCATTER_CTRL_MODE = "Para_Mode"
+SCATTER_CTRL_HEAT_TEMP = "Para_HeatSetTemp"
+SCATTER_CTRL_COOL_TEMP = "Para_ColdSetTemp"
+# 模式值 → HA 模式。2=制热、1=制冷 为推断；实测不符请调这里。
+SCATTER_MODE_TO_HA = {2: "heat", 1: "cool"}
+SCATTER_HA_TO_MODE = {v: k for k, v in SCATTER_MODE_TO_HA.items()}
+# 温度值写入时乘以的倍数（诊断中设定值是整数摄氏度，直接用 1）
+SCATTER_TEMP_SCALE = 1
