@@ -30,12 +30,15 @@ async def async_setup_entry(
 ) -> None:
     coordinator: ZGCoordinator = hass.data[DOMAIN][entry.entry_id]
     if coordinator.is_scatter:
-        # 散字段机型：逐从机压缩机运行 + 云端在线
+        # 散字段机型：逐从机压缩机运行 + 云端在线（未接入的从机不建实体）
+        active = coordinator.active_slaves
         scatter_binary = [
             ("compressor_running", "压缩机运行", "compressor_running",
              BinarySensorDeviceClass.RUNNING, None),
         ]
         for n in range(2, 9):
+            if n not in active:
+                continue
             scatter_binary.append((
                 f"compressor_running_s{n}", f"从机{n} 压缩机运行",
                 f"compressor_running_s{n}", BinarySensorDeviceClass.RUNNING, None,

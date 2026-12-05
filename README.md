@@ -23,6 +23,15 @@ English summary: unofficial Home Assistant integration for Zhongguang/Outes air-
 - token 失效时用保存的账号自动重新登录（见下文）
 - 诊断信息下载（token / 密码 / 手机号 / DID 已脱敏）
 
+### 两类机型
+
+集成按 `product_key` 自动区分两种上报格式，互不影响：
+
+- **打包 hex 机型**（v0.5.x 起支持）：数据放在 `Mst_Temp` / `Slv1_Sensor` 等十六进制字段里，按字节偏移解析；控制走 `Ctrl_Set` 整段读改写。
+- **散字段机型**（v0.6.0 起支持）：不上传打包 hex，而是上报 700+ 个**具名字段**（`Slv1_Tao`、`Slv1_C1_Td`、`Para_Mode`…），值已是物理量；控制直接写具名属性（`Cmd_Power` / `Para_Mode` / `Para_HeatSetTemp` / `Para_ColdSetTemp`）。
+  - 支持多从机：按字段值自动判断哪几台从机真正接入（未接入从机云端上报全 0 或 `-50`/`-500` 哨兵），**只给已接入的从机建实体**，避免刷屏。
+  - 升级时会自动清理打包机型遗留的实体、以及未接入从机的实体，并解禁早期版本误设为默认禁用的传感器。
+
 ## 支持的设备
 
 已对照线控器「机组状态」面板逐项验证的型号：
@@ -30,6 +39,7 @@ English summary: unofficial Home Assistant integration for Zhongguang/Outes air-
 | 产品 | product_key |
 |---|---|
 | 中广欧特斯 家用变频两联供 | `fb80943e1165424baab2529ca3bdc2ac` |
+| 中广欧特斯 家用变频两联供（散字段主控板） | `2deb4968b90941e1a90efc0f691bf69d` |
 
 其他走同一个 App 的中广设备也许能连上，但传感器含义可能不同，集成会在日志里提示。欢迎在 issue 里附上「诊断信息」和线控器面板照片，一起把映射补上。
 
@@ -88,6 +98,8 @@ HACS 已经内置进 Home Assistant，改名 **Marketplace**（设置 → Market
 - 从 v0.4.x 升级：旧的 `climate` 实体会被自动移除，引用它的仪表盘/自动化需要改成上面的新实体。
 - 在读到设备当前的控制字之前，集成拒绝下发任何控制，避免用默认值覆盖设备设置。
 - 机智云接口只支持 TLS 1.2 + `AES128-SHA`，HA 默认的密码套件不含它，所以本集成的会话放宽了密码套件（**仍然校验证书**）。
+- 散字段机型：`Para_Mode` 的 `1=制冷 / 2=制热`、以及 `Ts`/`Tc`/`Tdef`/`Pd_t`/`BusbarU1`/`InAcU1` 等字段含义是按英文命名与诊断数据**推断**的，尚未逐项对照线控器；控制下发逻辑已实现但未真机长期验证。实测不符时只需改 `const.py` 里的映射表。
+- 散字段机型：未接入从机的判定依据是「该从机全部字段为 0 或 `-50`/`-500`」。若某台从机接入后所有字段恰好为 0，可能被判为未接入，可在 `_detect_active_slaves` 里调整。
 
 ## 协议备忘
 

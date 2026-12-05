@@ -125,60 +125,76 @@ SCATTER_PRODUCT_KEYS = {"2deb4968b90941e1a90efc0f691bf69d"}
 # value 已是物理量（温度即 °C），无需缩放。
 # 备注标「待确认」的含义尚未用线控器面板逐项核对，按英文命名推测接入。
 
-# 从机级字段模板（每台从机 62 个字段，结构一致）
+# 从机级字段模板（每台从机结构一致）
+# 注意：只在「已接入的从机」上建实体（见 ZGCoordinator.active_slaves），
+# 所以这里全部默认启用，不会因为 8 台从机全建而造成实体刷屏。
 _SCATTER_SLV_TEMPLATE = [
     ("outdoor_temp",       "室外环境温度",    "Tao",            "temp",  True,  ""),
     ("discharge_temp",     "排气温度",        "C1_Td",          "temp",  True,  ""),
     ("suction_temp",       "吸气温度",        "C1_Ts",          "temp",  True,  "含义待线控器确认"),
-    ("condensing_temp",    "冷凝温度",        "C1_Tc",          "temp",  False, "含义待线控器确认"),
-    ("evap_defrost_temp",  "蒸发/除霜温度",   "C1_Tdef",        "temp",  False, "含义待线控器确认"),
+    ("condensing_temp",    "冷凝温度",        "C1_Tc",          "temp",  True,  "含义待线控器确认"),
+    ("evap_defrost_temp",  "蒸发/除霜温度",   "C1_Tdef",        "temp",  True,  "含义待线控器确认"),
     ("discharge_sat_temp", "排气饱和温度",    "Pd_t",           "temp",  True,  "含义待线控器确认"),
-    ("ipm_temp",           "IPM 模块温度",    "PimTemp1",       "temp",  False, ""),
-    ("driver_temp",        "驱动板温度",      "DriverTemp1",    "temp",  False, ""),
-    ("ac_in_temp",         "电控进风温度",    "TinAC",          "temp",  False, "含义待确认"),
-    ("ac_out_temp",        "电控出风温度",    "ToutAC",         "temp",  False, "含义待确认"),
+    ("ipm_temp",           "IPM 模块温度",    "PimTemp1",       "temp",  True,  ""),
+    ("driver_temp",        "驱动板温度",      "DriverTemp1",    "temp",  True,  ""),
+    ("ac_in_temp",         "电控进风温度",    "TinAC",          "temp",  True,  "含义待确认"),
+    ("ac_out_temp",        "电控出风温度",    "ToutAC",         "temp",  True,  "含义待确认"),
     ("compressor_freq",    "压缩机频率",      "CompRunFreq",    "freq",  True,  ""),
-    ("comp_phase_current", "压缩机相电流",    "CompPhaseI1",    "raw",   False, "单位待确认"),
+    ("comp_phase_current", "压缩机相电流",    "CompPhaseI1",    "raw",   True,  "单位待确认"),
     ("exv_heat_steps",     "制热阀 EXV 步数", "C1_ExvHotSteb",  "steps", True,  ""),
-    ("exv_cool_steps",     "制冷阀 EXV 步数", "C1_ExvColdSteb", "steps", False, ""),
-    ("fan1_speed",         "直流风机1转速",   "DcFan1Spd1",     "raw",   False, ""),
-    ("fan2_speed",         "直流风机2转速",   "DcFan2Spd1",     "raw",   False, ""),
-    ("busbar_voltage",     "母线电压",        "BusbarU1",       "volt",  False, "量程待确认"),
-    ("ac_input_voltage",   "交流输入电压",    "InAcU1",         "volt",  False, "量程待确认，非标准电压"),
-    ("ac_input_current",   "交流输入电流",    "InAcI1",         "raw",   False, "单位待确认"),
-    ("four_way",           "四通阀",          "FourWay",        "raw",   False, "0/1 状态，含义待确认"),
-    ("water_pump_ac",      "交流水泵",        "_ACPump",        "raw",   False, "0/1 状态"),
-    ("water_pump_dc",      "直流水泵",        "DCPump",         "raw",   False, "0/1 状态"),
-    ("exv_hydraulic",      "电子膨胀阀开度",  "EviHydSteb",     "steps", False, "含义待确认"),
+    ("exv_cool_steps",     "制冷阀 EXV 步数", "C1_ExvColdSteb", "steps", True,  ""),
+    ("fan1_speed",         "直流风机1转速",   "DcFan1Spd1",     "raw",   True,  ""),
+    ("fan2_speed",         "直流风机2转速",   "DcFan2Spd1",     "raw",   True,  ""),
+    ("busbar_voltage",     "母线电压",        "BusbarU1",       "volt",  True,  "量程待确认"),
+    ("ac_input_voltage",   "交流输入电压",    "InAcU1",         "volt",  True,  "量程待确认，非标准电压"),
+    ("ac_input_current",   "交流输入电流",    "InAcI1",         "raw",   True,  "单位待确认"),
+    ("four_way",           "四通阀",          "FourWay",        "raw",   True,  "0/1 状态，含义待确认"),
+    ("water_pump_ac",      "交流水泵",        "_ACPump",        "raw",   True,  "0/1 状态"),
+    ("water_pump_dc",      "直流水泵",        "DCPump",         "raw",   True,  "0/1 状态"),
+    ("exv_hydraulic",      "电子膨胀阀开度",  "EviHydSteb",     "steps", True,  "含义待确认"),
 ]
 
 # 整机级字段（无从机前缀）
 _SCATTER_GLOBAL_TEMPLATE = [
     ("panel_room_temp",    "线控器室内温度",  "Data_RoomTemp",      "temp", True,  ""),
-    ("in_water_temp",      "进水温度",        "Data_InWaterTemp",   "temp", False, ""),
-    ("tank_temp",          "水箱温度",        "Data_TankTemp",      "temp", False, ""),
-    ("room_setpoint",      "室内设定温度",    "Para_RoomSetTemp",   "temp", False, "设定值（只读展示）"),
-    ("heat_setpoint",      "制热设定水温",    "Para_HeatSetTemp",   "temp", False, "设定值（只读展示）"),
-    ("cool_setpoint",      "制冷设定水温",    "Para_ColdSetTemp",   "temp", False, "设定值（只读展示）"),
-    ("tank_setpoint",      "水箱设定温度",    "Para_WaterTankSetTemp", "temp", False, "设定值（只读展示）"),
+    ("in_water_temp",      "进水温度",        "Data_InWaterTemp",   "temp", True,  ""),
+    ("tank_temp",          "水箱温度",        "Data_TankTemp",      "temp", True,  ""),
+    ("room_setpoint",      "室内设定温度",    "Para_RoomSetTemp",   "temp", True,  "设定值（只读展示）"),
+    ("heat_setpoint",      "制热设定水温",    "Para_HeatSetTemp",   "temp", True,  "设定值（只读展示）"),
+    ("cool_setpoint",      "制冷设定水温",    "Para_ColdSetTemp",   "temp", True,  "设定值（只读展示）"),
+    ("tank_setpoint",      "水箱设定温度",    "Para_WaterTankSetTemp", "temp", True, "设定值（只读展示）"),
 ]
 
-def _build_scatter_sensors() -> list[tuple[str, str, str, str, bool, str]]:
-    """展开从机模板为 8 台 + 整机字段。"""
-    out: list[tuple[str, str, str, str, bool, str]] = []
+def _build_scatter_sensors() -> list[tuple[str, str, str, str, bool, str, int]]:
+    """展开从机模板为 8 台 + 整机字段。
+
+    第 7 项为从机号（0 表示整机级字段），平台层据此跳过未接入的从机。
+    """
+    out: list[tuple[str, str, str, str, bool, str, int]] = []
     for n in range(1, 9):
         for key, name, field, kind, enabled, note in _SCATTER_SLV_TEMPLATE:
             # 从机1 不加编号后缀，保持与旧版 unique_id 兼容；从机2..8 加 _sN
             suffix = "" if n == 1 else f"_s{n}"
-            # 未接入的从机默认禁用，避免大量"未知"实体刷屏；接入后再手动启用
-            eff_enabled = enabled if n == 1 else False
             out.append((f"{key}{suffix}", f"从机{n} {name}",
-                        f"Slv{n}_{field}", kind, eff_enabled, note))
+                        f"Slv{n}_{field}", kind, enabled, note, n))
     for key, name, field, kind, enabled, note in _SCATTER_GLOBAL_TEMPLATE:
-        out.append((key, name, field, kind, enabled, note))
+        out.append((key, name, field, kind, enabled, note, 0))
     return out
 
 SCATTER_SENSORS = _build_scatter_sensors()
+
+# 从机级字段模板的公开别名（协调器用它判定哪些从机真正接入）
+SCATTER_SLV_TEMPLATE = _SCATTER_SLV_TEMPLATE
+
+# 散字段机型提供的全部传感器 key（用于升级后解禁被旧版默认禁用的实体）
+SCATTER_SENSOR_KEYS = {s[0] for s in SCATTER_SENSORS}
+
+# 打包 hex 机型遗留的 key：散字段机型升级后要从实体注册表里清掉，否则一直「不可用」
+PACKED_LEGACY_KEYS = (
+    {k for k, *_ in MST_TEMP_KEYS}
+    | {k for k, *_ in SLV1_KEYS}
+    | {k for k, *_ in EXV_KEYS}
+)
 
 # 未接从机 / 无效数据时设备上报的哨兵值，解析时跳过
 SCATTER_INVALID_VALUES = {-50, -500}

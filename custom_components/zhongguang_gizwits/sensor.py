@@ -40,13 +40,17 @@ async def async_setup_entry(
     coordinator: ZGCoordinator = hass.data[DOMAIN][entry.entry_id]
     if coordinator.is_scatter:
         # 散字段机型：按具名字段建实体，值已是物理量（key 即传感器 key）
+        # 未接入的从机（云端字段全 0 或 -50/-500 哨兵）不建实体
+        active = coordinator.active_slaves
         entities: list[SensorEntity] = [
             ZGSensor(coordinator, entry, key, name, kind, enabled, note=note)
-            for key, name, _field, kind, enabled, note in SCATTER_SENSORS
+            for key, name, _field, kind, enabled, note, slave in SCATTER_SENSORS
+            if not slave or slave in active
         ]
         entities += [
             ZGSensor(coordinator, entry, sh_key, sh_name, "delta", enabled)
-            for sh_key, sh_name, enabled in SCATTER_SUPERHEAT_KEYS
+            for idx, (sh_key, sh_name, enabled) in enumerate(SCATTER_SUPERHEAT_KEYS)
+            if idx + 1 in active
         ]
     else:
         entities = [

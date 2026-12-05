@@ -63,6 +63,7 @@ from .const import (
     SCATTER_CTRL_COOL_TEMP,
     SCATTER_MODE_TO_HA,
     SCATTER_HA_TO_MODE,
+    SCATTER_SLV_TEMPLATE,
     SCATTER_TEMP_SCALE,
 )
 
@@ -186,6 +187,17 @@ def _i16(h: str, signed: bool = True) -> list[int]:
     return [int.from_bytes(b[i:i + 2], "big", signed=signed) for i in range(0, len(b) - 1, 2)]
 
 
+def _scatter_nonzero_valid(raw: Any) -> bool:
+    """散字段值是否为「非零的有效值」（排除空、0、-50/-500 哨兵）。"""
+    if raw is None or raw == "":
+        return False
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return True  # 非数值（状态字符串等）有内容，说明从机在线
+    return val not in SCATTER_INVALID_VALUES and val != 0
+
+
 class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Poll the Gizwits cloud and merge incremental attribute reports."""
 
@@ -218,9 +230,11 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._ctrl_hex: str = CTRL_TEMPLATE
         self._ctrl_known = False   # 读到/恢复过设备真实 Ctrl_Set 之前不允许控制
         # 散字段机型（新一代主控板）：字段是具名标量、控制字布局完全不同。
-        # 这类设备只读，绝不能用打包机型的 CTRL_TEMPLATE 去下发控制。
+        # 这类设备必须走具名属性下发（Cmd_Power / Para_*），绝不能用打包机型的 CTRL_TEMPLATE。
         # 先按 product_key 判定；轮询拿到 attrs 后再由 _refresh_scatter_detection 复核。
         self.is_scatter = self.product_key in SCATTER_PRODUCT_KEYS
+        # 散字段机型：真正接入的从机集合（未接从机不建实体，见 _detect_active_slaves）
+        self.active_slaves: set[int] = {1}
         self._warned_pk = False
         self._poll_count = 0
         self._store: Store = Store(hass, 1, f"{DOMAIN}.{entry_id or 'default'}")
@@ -252,8 +266,32 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         has_packed = "Mst_Temp" in self.attrs or "Slv1_Sensor" in self.attrs
         if has_scatter and not has_packed:
             self.is_scatter = True
-            self._ctrl_known = False  # 散字段机型无有效 Ctrl_Set，禁止控制
-            _LOGGER.info("检测到散字段机型，切换为只读解析（不下发控制）")
+            self._ctrl_known = False  # 散字段机型无有效 Ctrl_Set，不走打包机型的控制分支
+            _LOGGER.info("检测到散字段机型，切换为散字段解析与控制")
+
+    def _detect_active_slaves(self) -> None:
+        """按字段值判定哪些从机真正接入。
+
+        本机型云端对未接入的从机会把全部字段填 0（从机2~4）或 -50/-500 哨兵（从机5~8），
+        据此过滤，避免给不存在的从机建一堆「未知」实体。
+        从机1 是主机：字段存在但恰好全 0 时仍视为接入（例如待机时排气温度为 0）。
+        """
+        active: set[int] = set()
+        for n in range(1, 9):
+            prefix = f"Slv{n}_"
+            vals = [self.attrs.get(prefix + tpl[2]) for tpl in SCATTER_SLV_TEMPLATE]
+            if all(v is None or v == "" for v in vals):
+                continue  # 该从机字段完全没上报
+            if n == 1 or any(_scatter_nonzero_valid(v) for v in vals):
+                active.add(n)
+        if not active:
+            return  # 字段尚未上报时保持上次结果，避免实体忽隐忽现
+        if active != self.active_slaves:
+            _LOGGER.info(
+                "散字段机型：已接入从机 %s（此前 %s）",
+                sorted(active), sorted(self.active_slaves),
+            )
+        self.active_slaves = active
 
     @property
     def _headers(self) -> dict[str, str]:
@@ -364,6 +402,8 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _parse_scatter(self, data: dict[str, Any]) -> dict[str, Any]:
         """解析散字段机型：字段是具名标量，值已是物理量，无需 ×0.1。"""
         sensors: dict[str, Any] = data["sensors"]
+        self._detect_active_slaves()
+        active = self.active_slaves
 
         def _num(field: str) -> float | None:
             raw = self.attrs.get(field)
@@ -377,7 +417,9 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return None
             return val
 
-        for key, _name, field, _kind, _enabled, _note in SCATTER_SENSORS:
+        for key, _name, field, _kind, _enabled, _note, slave in SCATTER_SENSORS:
+            if slave and slave not in active:
+                continue  # 未接入的从机不产生数据点，也不建实体
             val = _num(field)
             if val is None:
                 continue
@@ -387,6 +429,8 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # 排气过热度 = 排气温度 − 排气饱和温度（逐从机）
         for idx, (sh_key, sh_name, _sh_enabled) in enumerate(SCATTER_SUPERHEAT_KEYS):
             n = idx + 1
+            if n not in active:
+                continue
             suffix = "" if n == 1 else f"_s{n}"
             dis = sensors.get(f"discharge_temp{suffix}", {}).get("value")
             sat = sensors.get(f"discharge_sat_temp{suffix}", {}).get("value")
@@ -395,6 +439,8 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # 压缩机运行按频率判断（逐从机）
         for n in range(1, 9):
+            if n not in active:
+                continue
             suffix = "" if n == 1 else f"_s{n}"
             freq = sensors.get(f"compressor_freq{suffix}", {}).get("value")
             key = "compressor_running" if n == 1 else f"compressor_running_s{n}"
@@ -403,7 +449,10 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # 控制状态：从散字段解析真实状态
         power = self.attrs.get(SCATTER_CTRL_POWER)
-        data["power"] = None if power is None else int(power) > 0
+        try:
+            data["power"] = None if power is None else int(float(power)) > 0
+        except (TypeError, ValueError):
+            data["power"] = None
 
         mode_raw = self.attrs.get(SCATTER_CTRL_MODE)
         try:
