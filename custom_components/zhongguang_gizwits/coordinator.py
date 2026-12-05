@@ -53,6 +53,17 @@ from .const import (
     SETPOINT_OFFSET,
     SETPOINT_RANGE,
     SLV1_KEYS,
+    SCATTER_PRODUCT_KEYS,
+    SCATTER_SENSORS,
+    SCATTER_INVALID_VALUES,
+    SCATTER_SUPERHEAT_KEYS,
+    SCATTER_CTRL_POWER,
+    SCATTER_CTRL_MODE,
+    SCATTER_CTRL_HEAT_TEMP,
+    SCATTER_CTRL_COOL_TEMP,
+    SCATTER_MODE_TO_HA,
+    SCATTER_HA_TO_MODE,
+    SCATTER_TEMP_SCALE,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -206,6 +217,10 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.online: bool = True
         self._ctrl_hex: str = CTRL_TEMPLATE
         self._ctrl_known = False   # 读到/恢复过设备真实 Ctrl_Set 之前不允许控制
+        # 散字段机型（新一代主控板）：字段是具名标量、控制字布局完全不同。
+        # 这类设备只读，绝不能用打包机型的 CTRL_TEMPLATE 去下发控制。
+        # 先按 product_key 判定；轮询拿到 attrs 后再由 _refresh_scatter_detection 复核。
+        self.is_scatter = self.product_key in SCATTER_PRODUCT_KEYS
         self._warned_pk = False
         self._poll_count = 0
         self._store: Store = Store(hass, 1, f"{DOMAIN}.{entry_id or 'default'}")
@@ -225,6 +240,20 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _data_to_save(self) -> dict[str, Any]:
         return {"attrs": self.attrs, "ctrl_hex": self._ctrl_hex}
+
+    def _refresh_scatter_detection(self) -> None:
+        """拿到 attrs 后复核机型：出现散字段特征且没有打包字段即判为散字段机型。
+
+        product_key 为空（token 方式手填 DID）时也能正确识别。
+        """
+        if self.is_scatter:
+            return
+        has_scatter = "Slv1_C1_Td" in self.attrs or "Slv1_Tao" in self.attrs
+        has_packed = "Mst_Temp" in self.attrs or "Slv1_Sensor" in self.attrs
+        if has_scatter and not has_packed:
+            self.is_scatter = True
+            self._ctrl_known = False  # 散字段机型无有效 Ctrl_Set，禁止控制
+            _LOGGER.info("检测到散字段机型，切换为只读解析（不下发控制）")
 
     @property
     def _headers(self) -> dict[str, str]:
@@ -293,12 +322,17 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except OutesLoginError as err:
             raise UpdateFailed(f"token 失效且自动登录暂未成功: {err}") from err
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise UpdateFailed(f"连接机智云失败: {err!r}") from err
+            # 不打印 err!r：ClientResponseError 的 repr 含完整请求头（含 user token）
+            raise UpdateFailed(
+                f"连接机智云失败: {type(err).__name__} HTTP {getattr(err, 'status', '?')}"
+            ) from err
 
         new_attrs = body.get("attr") or {}
         if new_attrs:
             self.attrs.update(new_attrs)
-        if "Ctrl_Set" in new_attrs:
+        self._refresh_scatter_detection()
+        # 散字段机型不解析 Ctrl_Set（其控制字布局完全不同，套用打包模板会误控设备）
+        if "Ctrl_Set" in new_attrs and not self.is_scatter:
             self._ctrl_hex = new_attrs["Ctrl_Set"]
             self._ctrl_known = True
         if new_attrs:
@@ -311,7 +345,8 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 dev = await self._giz("GET", f"/app/devices/{self.did}")
                 self.online = bool(dev.get("is_online"))
                 pk = dev.get("product_key") or self.product_key
-                if pk and pk not in VERIFIED_PRODUCT_KEYS and not self._warned_pk:
+                known = pk in VERIFIED_PRODUCT_KEYS or pk in SCATTER_PRODUCT_KEYS
+                if pk and not known and not self._warned_pk:
                     self._warned_pk = True
                     _LOGGER.warning(
                         "product_key %s 未经面板对照验证，传感器含义可能不对；"
@@ -326,6 +361,79 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data["updated_at"] = body.get("updated_at")
         return data
 
+    def _parse_scatter(self, data: dict[str, Any]) -> dict[str, Any]:
+        """解析散字段机型：字段是具名标量，值已是物理量，无需 ×0.1。"""
+        sensors: dict[str, Any] = data["sensors"]
+
+        def _num(field: str) -> float | None:
+            raw = self.attrs.get(field)
+            if raw is None or raw == "":
+                return None
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                return None
+            if val in SCATTER_INVALID_VALUES:  # 未接从机/无效哨兵值
+                return None
+            return val
+
+        for key, _name, field, _kind, _enabled, _note in SCATTER_SENSORS:
+            val = _num(field)
+            if val is None:
+                continue
+            # 名称/显示单位由 sensor 平台按 key 决定，这里只放数值
+            sensors[key] = {"name": _name, "value": round(val, 1)}
+
+        # 排气过热度 = 排气温度 − 排气饱和温度（逐从机）
+        for idx, (sh_key, sh_name, _sh_enabled) in enumerate(SCATTER_SUPERHEAT_KEYS):
+            n = idx + 1
+            suffix = "" if n == 1 else f"_s{n}"
+            dis = sensors.get(f"discharge_temp{suffix}", {}).get("value")
+            sat = sensors.get(f"discharge_sat_temp{suffix}", {}).get("value")
+            if dis is not None and sat is not None:
+                sensors[sh_key] = {"name": sh_name, "value": round(dis - sat, 1)}
+
+        # 压缩机运行按频率判断（逐从机）
+        for n in range(1, 9):
+            suffix = "" if n == 1 else f"_s{n}"
+            freq = sensors.get(f"compressor_freq{suffix}", {}).get("value")
+            key = "compressor_running" if n == 1 else f"compressor_running_s{n}"
+            data[key] = None if freq is None else freq > 0
+        data["run_request"] = None  # 散字段机型无对应位状态
+
+        # 控制状态：从散字段解析真实状态
+        power = self.attrs.get(SCATTER_CTRL_POWER)
+        data["power"] = None if power is None else int(power) > 0
+
+        mode_raw = self.attrs.get(SCATTER_CTRL_MODE)
+        try:
+            mode_val = int(mode_raw) if mode_raw is not None else None
+        except (TypeError, ValueError):
+            mode_val = None
+        data["mode"] = SCATTER_MODE_TO_HA.get(mode_val) if mode_val is not None else None
+        data["mode_raw"] = mode_val  # 便于实体属性展示/实测核对
+
+        def _target(field: str, lo: float, hi: float) -> float | None:
+            raw = self.attrs.get(field)
+            if raw is None:
+                return None
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                return None
+            # -15 等越界值是未设定制冷的占位，视为无设定
+            return round(val, 1) if lo <= val <= hi else None
+
+        lo_h, hi_h = SETPOINT_RANGE["heat"]
+        lo_c, hi_c = SETPOINT_RANGE["cool"]
+        data["heat_target"] = _target(SCATTER_CTRL_HEAT_TEMP, lo_h, hi_h)
+        data["cool_target"] = _target(SCATTER_CTRL_COOL_TEMP, lo_c, hi_c)
+        data["target_temp"] = (
+            data["heat_target"] if data["mode"] != "cool" else data["cool_target"]
+        )
+        data["ctrl_raw"] = None
+        return data
+
     def _parse(self) -> dict[str, Any]:
         data: dict[str, Any] = {
             "online": self.online,
@@ -333,6 +441,9 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "sensors": {},
             "raw": {k: v for k, v in self.attrs.items() if k not in RAW_ATTR_SKIP},
         }
+
+        if self.is_scatter:
+            return self._parse_scatter(data)
 
         def fill(field: str, keys: list) -> None:
             hexval = self.attrs.get(field)
@@ -410,6 +521,69 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         return data
 
+    async def _async_set_ctrl_scatter(
+        self,
+        *,
+        power: bool | None = None,
+        mode: str | None = None,
+        target_temp: float | None = None,
+        heat_target: float | None = None,
+        cool_target: float | None = None,
+    ) -> None:
+        """散字段机型：把控制写成具名 attrs 下发（Cmd_Power / Para_Mode / Para_*SetTemp）。
+
+        字段语义来自诊断数据推断，未经线控器实测；映射集中在 const.py，实测不符只需改映射。
+        """
+        attrs: dict[str, Any] = {}
+
+        if power is not None:
+            attrs[SCATTER_CTRL_POWER] = 1 if power else 0
+
+        if mode is not None:
+            if mode not in SCATTER_HA_TO_MODE:
+                raise ServiceValidationError(f"不支持的运行模式: {mode}")
+            attrs[SCATTER_CTRL_MODE] = SCATTER_HA_TO_MODE[mode]
+
+        # 目标水温：target_temp 写当前模式对应的字段；heat/cool_target 各写各的
+        setpoints: dict[str, float] = {}
+        if target_temp is not None:
+            sp_mode = mode or self.data.get("mode") or "heat"
+            setpoints[sp_mode] = target_temp
+        if heat_target is not None:
+            setpoints["heat"] = heat_target
+        if cool_target is not None:
+            setpoints["cool"] = cool_target
+
+        for sp_mode, temp in setpoints.items():
+            lo, hi = SETPOINT_RANGE[sp_mode]
+            if not lo <= float(temp) <= hi:
+                raise ServiceValidationError(
+                    f"{'制热' if sp_mode == 'heat' else '制冷'}目标水温需在 {lo:g}–{hi:g} °C 之间，收到 {temp}"
+                )
+            value = int(round(float(temp) * SCATTER_TEMP_SCALE))
+            attrs[SCATTER_CTRL_HEAT_TEMP if sp_mode == "heat" else SCATTER_CTRL_COOL_TEMP] = value
+
+        if not attrs:
+            return
+
+        try:
+            await self._giz("POST", f"/app/control/{self.did}", {"attrs": attrs})
+        except GizwitsAuthError as err:
+            self.hass.async_create_task(self.async_request_refresh())
+            raise HomeAssistantError("机智云 token 失效且无法自动续期，控制未下发") from err
+        except OutesLoginError as err:
+            raise HomeAssistantError(f"token 失效，自动登录未成功，控制未下发: {err}") from err
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise HomeAssistantError(f"控制下发失败: {type(err).__name__} HTTP {getattr(err, 'status', '?')}") from err
+
+        _LOGGER.info("散字段机型下发控制 %s", attrs)
+        # 乐观更新本地状态，UI 立即反映；下个轮询周期云端值会覆盖校正
+        self.attrs.update(attrs)
+        self._store.async_delay_save(self._data_to_save, 5)
+        data = self._parse()
+        data["updated_at"] = (self.data or {}).get("updated_at")
+        self.async_set_updated_data(data)
+
     async def async_set_ctrl(
         self,
         *,
@@ -419,11 +593,17 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         heat_target: float | None = None,
         cool_target: float | None = None,
     ) -> None:
-        """改 Ctrl_Set 里的指定字段后整体下发。
+        """改控制字段后下发。散字段机型与打包机型走不同分支。
 
-        heat_target / cool_target 直接写各自的字节，与当前模式无关；
+        heat_target / cool_target 直接写各自字段，与当前模式无关；
         target_temp 写「当前（或本次设定的）模式」对应的那个设定值。
         """
+        if self.is_scatter:
+            await self._async_set_ctrl_scatter(
+                power=power, mode=mode, target_temp=target_temp,
+                heat_target=heat_target, cool_target=cool_target,
+            )
+            return
         if not self._ctrl_known:
             raise HomeAssistantError("还没从云端读到设备当前的控制字（Ctrl_Set），为避免覆盖设备设置暂不下发，请稍后再试")
         raw = bytearray.fromhex(self._ctrl_hex)
