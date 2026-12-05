@@ -52,7 +52,7 @@ English summary: unofficial Home Assistant integration for Zhongguang/Outes air-
 
 ### 控制
 
-从 v0.5.0 起不再用空调式的 `climate` 温控盘，改成和线控器一样**分开设定**：
+控制实体和线控器一样**分开设定**，不用空调式的 `climate` 温控盘：
 
 | 实体 | 类型 | 说明 |
 |---|---|---|
@@ -255,10 +255,6 @@ entities:
 | 其它 | 把日志和诊断信息一起提 issue |
 
 > 本机型的 `Ctrl_Set` 字段就是只读的（返回 9025）。集成**不使用** `Ctrl_Set` 控制，而是直连 `Cmd_Power` / `Para_Mode` / `Para_*SetTemp1` 这些具名字段。
-
-### 实体突然全部消失
-
-从 v0.4.x 升级时，旧的 `climate` 实体会被自动移除。从 v0.4.x 升级到 v0.5.0+ 时，`climate` 换成了 `switch` / `select` / `number`。引用旧实体的仪表盘和自动化需要手动改。
 
 ### 升级后版本号看起来变小了
 
