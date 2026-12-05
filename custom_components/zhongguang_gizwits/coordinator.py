@@ -27,16 +27,30 @@ from .const import (
     BYTE_TO_HVAC_MODE,
     CONF_ACCOUNT,
     CONF_APP_ID,
+    CONF_BYTEORDER,
+    CONF_CONNECTION,
     CONF_DID,
     CONF_ENCRYPTED,
+    CONF_HOST,
+    CONF_LAN_PORT,
     CONF_PASSWORD,
     CONF_PRODUCT_KEY,
     CONF_TOKEN,
+    CONNECTION_CLOUD,
+    CONNECTION_LOCAL,
     CTRL_TEMPLATE,
+    DEFAULT_BYTEORDER,
+    DEFAULT_LAN_PORT,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     GIZ_AUTH_ERROR_CODES,
     HVAC_MODE_TO_BYTE,
+    LOCAL_CONNECT_TIMEOUT,
+    LOCAL_HEARTBEAT_INTERVAL,
+    LOCAL_MAX_FAILURES,
+    LOCAL_READ_TIMEOUT,
+    LOCAL_SCAN_INTERVAL,
+    LOCAL_WRITE_TIMEOUT,
     OUTES_API,
     OUTES_BAD_CREDENTIAL_CODES,
     OUTES_LOGIN_PATH,
@@ -46,12 +60,16 @@ from .const import (
     RUN_REQUEST_MASK,
     VERIFIED_PRODUCT_KEYS,
     MUTED_PRODUCT_KEYS,
+    NAMED_COLD_SETPOINT_ATTR,
+    NAMED_HEAT_SETPOINT_ATTR,
+    NAMED_MODE_MAP,
     NAMED_PRODUCT_KEY,
     NAMED_SENSOR_KEYS,
     NAMED_SENSOR_SCALE,
     SETPOINT_OFFSET,
     SETPOINT_RANGE,
 )
+from .lan_client import LanAuthError, LanClient, LanError, to_attrs
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -187,16 +205,29 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
+            update_interval=timedelta(
+                seconds=LOCAL_SCAN_INTERVAL
+                if entry_data.get(CONF_CONNECTION) == CONNECTION_LOCAL
+                else DEFAULT_SCAN_INTERVAL
+            ),
         )
-        self.app_id: str = entry_data[CONF_APP_ID]
-        self.token: str = entry_data[CONF_TOKEN]
-        self.did: str = entry_data[CONF_DID]
+        self.app_id: str = entry_data.get(CONF_APP_ID, "")
+        self.token: str = entry_data.get(CONF_TOKEN, "")
+        self.did: str = entry_data.get(CONF_DID, "")
         self.product_key: str = entry_data.get(CONF_PRODUCT_KEY, "")
         self.entry = entry
         self.account: str = entry_data.get(CONF_ACCOUNT, "")
         self.password: str = entry_data.get(CONF_PASSWORD, "")
         self.encrypted: bool = bool(entry_data.get(CONF_ENCRYPTED, False))
+        # 连接方式：cloud 走机智云 HTTP，local 直连设备局域网端口
+        self.connection: str = entry_data.get(CONF_CONNECTION, CONNECTION_CLOUD)
+        self.host: str = entry_data.get(CONF_HOST, "")
+        self.lan_port: int = int(entry_data.get(CONF_LAN_PORT, DEFAULT_LAN_PORT))
+        self.byteorder: str = entry_data.get(CONF_BYTEORDER, DEFAULT_BYTEORDER)
+        self._lan: LanClient | None = None
+        self._lan_lock = asyncio.Lock()
+        self._lan_failures = 0
+        self._lan_passcode: str = ""
         self._login_lock = asyncio.Lock()
         self._last_login: float = 0.0
         self.last_login_ok: float | None = None
@@ -290,6 +321,122 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return await giz_request(session, method, path, self._headers, payload)
 
     async def _async_update_data(self) -> dict[str, Any]:
+        if self.connection == CONNECTION_LOCAL:
+            return await self._async_update_local()
+        return await self._async_update_cloud()
+
+    # ---------------------------------------------------------------- 局域网
+
+    @property
+    def is_local(self) -> bool:
+        return self.connection == CONNECTION_LOCAL
+
+    async def async_close(self) -> None:
+        """卸载时断开局域网连接。"""
+        async with self._lan_lock:
+            if self._lan is not None:
+                await self._lan.async_close()
+                self._lan = None
+
+    def _on_lan_push(self, attrs: dict[str, Any]) -> None:
+        """设备主动推送的增量：合并进 attrs 后立即刷新实体。"""
+        if not attrs:
+            return
+        self.attrs.update(attrs)
+        data = self._parse()
+        data["updated_at"] = time.time()
+        self.async_set_updated_data(data)
+
+    async def _async_ensure_lan(self) -> LanClient:
+        """拿到一条可用会话，必要时重新握手。"""
+        async with self._lan_lock:
+            if self._lan is not None and self._lan.connected:
+                return self._lan
+            if self._lan is not None:
+                await self._lan.async_close()
+                self._lan = None
+            if not self.host:
+                raise UpdateFailed("本地模式未配置设备 IP")
+
+            client = LanClient(
+                self.host,
+                self.lan_port,
+                byteorder=self.byteorder,
+                heartbeat_interval=LOCAL_HEARTBEAT_INTERVAL,
+                on_push=self._on_lan_push,
+            )
+            try:
+                await client.async_connect(LOCAL_CONNECT_TIMEOUT)
+            except LanAuthError as err:
+                raise UpdateFailed(f"设备拒绝局域网登录（passcode 不匹配）: {err}") from err
+            except (LanError, OSError, asyncio.TimeoutError) as err:
+                raise UpdateFailed(
+                    f"连接设备 {self.host}:{self.lan_port} 失败: {err}"
+                ) from err
+            _LOGGER.info("已通过局域网连接设备 %s（passcode 已获取）", self.host)
+            self._lan = client
+            self._lan_failures = 0
+            self.online = True
+            return client
+
+    async def _async_update_local(self) -> dict[str, Any]:
+        try:
+            client = await self._async_ensure_lan()
+            raw = await client.async_read_full(LOCAL_READ_TIMEOUT)
+        except UpdateFailed:
+            self.online = False
+            raise
+        except (LanError, OSError, asyncio.TimeoutError) as err:
+            self._lan_failures += 1
+            self.online = False
+            if self._lan_failures >= LOCAL_MAX_FAILURES:
+                # 放弃这条连接，下一轮重新握手（设备重启 / IP 变化时会走到这里）
+                async with self._lan_lock:
+                    if self._lan is not None:
+                        await self._lan.async_close()
+                        self._lan = None
+                self._lan_failures = 0
+                _LOGGER.warning("局域网连续失败，已断开重连: %s", err)
+            raise UpdateFailed(f"局域网读取失败: {err}") from err
+
+        self._lan_failures = 0
+        self.online = True
+        attrs = to_attrs(raw)
+        if attrs:
+            self.attrs.update(attrs)
+            self._store.async_delay_save(self._data_to_save, 30)
+
+        data = self._parse()
+        data["updated_at"] = time.time()
+        return data
+
+    async def _async_write_local(self, values: dict[str, Any]) -> None:
+        """本地模式下发：转成数据点原始值写进控制帧，再回读确认。"""
+        client = await self._async_ensure_lan()
+        try:
+            await client.async_write(values, LOCAL_WRITE_TIMEOUT)
+        except (LanError, OSError, asyncio.TimeoutError) as err:
+            raise HomeAssistantError(f"局域网控制下发失败: {err}") from err
+
+        _LOGGER.info("局域网下发 %s", values)
+        # 设备 ACK 只代表收到，真正是否生效必须回读；这里立刻读一次全量。
+        try:
+            raw = await client.async_read_full(LOCAL_READ_TIMEOUT)
+        except (LanError, OSError, asyncio.TimeoutError) as err:
+            _LOGGER.debug("控制后回读失败（下轮轮询会补上）: %s", err)
+        else:
+            attrs = to_attrs(raw)
+            if attrs:
+                self.attrs.update(attrs)
+                self._store.async_delay_save(self._data_to_save, 5)
+
+        data = self._parse()
+        data["updated_at"] = (self.data or {}).get("updated_at")
+        self.async_set_updated_data(data)
+
+    # ---------------------------------------------------------------- 云端
+
+    async def _async_update_cloud(self) -> dict[str, Any]:
         try:
             body = await self._giz("GET", f"/app/devdata/{self.did}/latest")
         except GizwitsAuthError as err:
@@ -433,6 +580,36 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except ValueError:
             _LOGGER.warning("无法解析 Ctrl_Set: %s", ctrl)
 
+        # 命名字段机型（含本地模式）：没有 Ctrl_Set，控制状态直接从命名字段取。
+        # 云端与局域网返回的字段名一致，所以两种连接方式共用这段逻辑。
+        if self.attrs.get("Cmd_Power") is not None:
+            try:
+                data["power"] = int(self.attrs["Cmd_Power"]) == 1
+            except (TypeError, ValueError):
+                pass
+        if self.attrs.get("Para_Mode") is not None:
+            try:
+                mode_num = int(self.attrs["Para_Mode"])
+            except (TypeError, ValueError):
+                mode_num = None
+            if mode_num is not None:
+                data["mode"] = NAMED_MODE_MAP.get(mode_num)
+                data["mode_raw"] = mode_num
+        if self.attrs.get(NAMED_HEAT_SETPOINT_ATTR) is not None:
+            try:
+                data["heat_target"] = float(self.attrs[NAMED_HEAT_SETPOINT_ATTR])
+            except (TypeError, ValueError):
+                pass
+        if self.attrs.get(NAMED_COLD_SETPOINT_ATTR) is not None:
+            try:
+                data["cool_target"] = float(self.attrs[NAMED_COLD_SETPOINT_ATTR])
+            except (TypeError, ValueError):
+                pass
+        if data.get("mode") is not None:
+            data["target_temp"] = (
+                data.get("cool_target") if data["mode"] == "cool" else data.get("heat_target")
+            )
+
         return data
 
     async def async_set_ctrl(
@@ -499,7 +676,13 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         用于本机没有 Ctrl_Set 的型号。值保持调用方类型：温度传 float（40.5），
         模式/开关传 int（1/2、0/1），避免云端把 1.0 误判成非法值。
+
+        局域网模式下改走 0x93 控制帧，字段名 → 数据点 id 的映射在 lan_client 里。
         """
+        if self.is_local:
+            await self._async_write_local({attr: value})
+            return
+
         payload = {"attrs": {attr: value}}
         try:
             resp = await self._giz("POST", f"/app/control/{self.did}", payload)

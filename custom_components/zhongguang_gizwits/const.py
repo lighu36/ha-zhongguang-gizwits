@@ -15,6 +15,31 @@ CONF_ACCOUNT = "account"            # 手机号，规范成 +86XXXXXXXXXXX
 CONF_PASSWORD = "password"          # 明文密码（encrypt=False）或 App 抓到的密文（encrypt=True）
 CONF_ENCRYPTED = "encrypted"
 
+# ---------------------------------------------------------------- 连接方式
+#
+# cloud：走机智云 HTTP API（api.gizwits.com），需要账号密码换 token，受厂商云端可用性影响。
+# local：直接连设备自身的 GAgent 局域网服务（TCP 12416），不经过任何服务器。
+#        不依赖账号密码，断网也能用；但要求 HA 与设备在同一局域网。
+CONF_CONNECTION = "connection"
+CONNECTION_CLOUD = "cloud"
+CONNECTION_LOCAL = "local"
+CONNECTION_MODES = [CONNECTION_CLOUD, CONNECTION_LOCAL]
+
+CONF_HOST = "host"                  # 本地模式：设备 IP
+CONF_LAN_PORT = "lan_port"
+CONF_BYTEORDER = "byteorder"        # 数据点数值字节序，本机实测 big
+DEFAULT_LAN_PORT = 12416
+DEFAULT_BYTEORDER = "big"
+
+# 本地模式轮询：设备全量帧 720 字节，5 秒一次完全够用，而且局域网没有配额限制。
+LOCAL_SCAN_INTERVAL = 5
+LOCAL_HEARTBEAT_INTERVAL = 10
+LOCAL_CONNECT_TIMEOUT = 10
+LOCAL_READ_TIMEOUT = 12
+LOCAL_WRITE_TIMEOUT = 8
+# 连续失败多少次后放弃现有连接、重新握手（设备重启/换 IP 时会触发）
+LOCAL_MAX_FAILURES = 3
+
 # 中广 App（机智云「超级 App」RN 网关）自己的登录服务器。App 用 http，这里走 https（证书校验正常）。
 # POST /app/smart_home/login/pwd  信封 {"appKey": appid, "data": {...}, "version": "1.0"}
 #   data.userToken 就是 api.gizwits.com 的 X-Gizwits-User-token；token 有效期内重复登录返回同一个 token

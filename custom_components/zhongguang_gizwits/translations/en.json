@@ -3,29 +3,40 @@
     "step": {
       "user": {
         "title": "Zhongguang (Gizwits)",
-        "description": "Choose how to sign in.",
+        "description": "Choose how to connect. Local mode talks to the heat pump directly and never touches the vendor cloud; the cloud options use the same account as the Zhongguang App.",
         "menu_options": {
-          "password": "Phone + password (recommended, auto-renews token)",
+          "local": "Local network (recommended, no cloud, no account)",
+          "password": "Phone + password (cloud, auto-renews token)",
           "encrypted": "Paste the App's captured login request (encrypted, auto-renews)",
           "token": "Enter a User Token (legacy, manual renewal)"
         }
       },
       "reauth_confirm": {
         "title": "Re-authenticate",
-        "description": "The Gizwits token expired and could not be renewed automatically. Entities and history are kept.",
+        "description": "The Gizwits token expired and could not be renewed automatically. Entities and history are kept.\n\nIf you have switched to local mode you can ignore this, or change the connection type under Configure > Options.",
         "menu_options": {
-          "password": "Phone + password (recommended, auto-renews token)",
+          "local": "Local network (recommended, no cloud, no account)",
+          "password": "Phone + password (cloud, auto-renews token)",
           "encrypted": "Paste the App's captured login request (encrypted, auto-renews)",
           "token": "Enter a User Token (legacy, manual renewal)"
         }
       },
       "reconfigure": {
-        "title": "Change sign-in method",
-        "description": "Change the sign-in method or password. Entities and history are kept.",
+        "title": "Change connection method",
+        "description": "Change the connection method or password. Entities and history are kept.",
         "menu_options": {
-          "password": "Phone + password (recommended, auto-renews token)",
+          "local": "Local network (recommended, no cloud, no account)",
+          "password": "Phone + password (cloud, auto-renews token)",
           "encrypted": "Paste the App's captured login request (encrypted, auto-renews)",
           "token": "Enter a User Token (legacy, manual renewal)"
+        }
+      },
+      "local": {
+        "title": "Local network",
+        "description": "Home Assistant connects directly to the device's LAN port (TCP 12416), bypassing the Gizwits cloud. The device must be on the same network as Home Assistant.\n\n{found} device(s) discovered automatically; enter the IP manually if yours is not listed.\n\nLast error: {error}",
+        "data": {
+          "host": "Device IP address",
+          "lan_port": "LAN port (default 12416, usually unchanged)"
         }
       },
       "password": {
@@ -67,13 +78,30 @@
       "bad_credentials": "Wrong phone number or password",
       "bad_body": "Could not find data.account / data.password",
       "no_devices": "No devices bound to this account",
-      "cannot_connect": "Cannot connect",
+      "cannot_connect": "Cannot connect. Check the device IP, port and network",
       "unknown": "Unexpected error"
     },
     "abort": {
       "already_configured": "Device already configured",
       "reauth_successful": "Signed in again, integration reloaded",
-      "reconfigure_successful": "Sign-in updated, integration reloaded"
+      "reconfigure_successful": "Connection method updated, integration reloaded"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Connection type",
+        "description": "Switch between cloud and local network. Local mode is tested once before saving.\n\nLast error: {error}",
+        "data": {
+          "connection": "Connection type",
+          "host": "Device IP (required for local mode)",
+          "lan_port": "LAN port"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect. Check the device IP, port and network",
+      "need_cloud_login": "No cloud credentials available. Run Reconfigure and sign in first"
     }
   }
 }

@@ -19,8 +19,16 @@ async def async_get_config_entry_diagnostics(
     return {
         "entry": async_redact_data(dict(entry.data), TO_REDACT),
         "product_key": coordinator.product_key,
+        "connection": coordinator.connection,
         "online": coordinator.online,
         "ctrl_known": coordinator._ctrl_known,
+        "local": {
+            "host": coordinator.host,
+            "port": coordinator.lan_port,
+            "byteorder": coordinator.byteorder,
+            "connected": bool(coordinator._lan and coordinator._lan.connected),
+            "consecutive_failures": coordinator._lan_failures,
+        } if coordinator.is_local else None,
         "attrs": coordinator.attrs,
         "parsed": coordinator.data,
     }

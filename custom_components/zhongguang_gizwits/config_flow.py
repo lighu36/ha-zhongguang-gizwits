@@ -1,7 +1,8 @@
 """Config flow for Zhongguang Gizwits.
 
-三种登录方式（新建、重新验证、重新配置都可选）：
-- password  ：手机号 + 密码，走中广 App 的登录网关拿 token；保存账号密码，token 失效时自动续期（推荐）
+四种接入方式（新建、重新验证、重新配置都可选）：
+- local     ：直接连设备的局域网端口（TCP 12416），不经任何服务器，无需账号密码（推荐）
+- password  ：手机号 + 密码，走中广 App 的登录网关拿 token；保存账号密码，token 失效时自动续期
 - encrypted ：粘贴 App 抓包里登录请求的 JSON 体（已加密的 account/password），同样能自动续期
 - token     ：老办法，直接填抓包得到的 X-Gizwits-User-token（失效后只能手动再换）
 """
@@ -19,12 +20,20 @@ from homeassistant import config_entries
 from .const import (
     CONF_ACCOUNT,
     CONF_APP_ID,
+    CONF_BYTEORDER,
+    CONF_CONNECTION,
     CONF_DID,
     CONF_ENCRYPTED,
+    CONF_HOST,
+    CONF_LAN_PORT,
     CONF_PASSWORD,
     CONF_PRODUCT_KEY,
     CONF_TOKEN,
+    CONNECTION_CLOUD,
+    CONNECTION_LOCAL,
     DEFAULT_APP_ID,
+    DEFAULT_BYTEORDER,
+    DEFAULT_LAN_PORT,
     DOMAIN,
 )
 from .coordinator import (
@@ -36,11 +45,13 @@ from .coordinator import (
     normalize_account,
     outes_login,
 )
+from .lan_client import LanAuthError, LanClient, LanError, async_discover
 
 _LOGGER = logging.getLogger(__name__)
 
 CONF_LOGIN_BODY = "login_body"
-LOGIN_METHODS = ["password", "encrypted", "token"]
+CONF_MANUAL_HOST = "manual_host"
+LOGIN_METHODS = ["local", "password", "encrypted", "token"]
 
 
 def _headers(app_id: str, token: str) -> dict[str, str]:
@@ -288,3 +299,186 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="pick_device",
             data_schema=vol.Schema({vol.Required(CONF_DID): vol.In(options)}),
         )
+
+    # ------------------------------------------------------------ 局域网
+
+    async def _try_local(self, host: str, port: int) -> tuple[dict[str, Any] | None, str]:
+        """连一次设备，成功则返回设备信息，失败返回错误说明。"""
+        client = LanClient(host, port)
+        try:
+            await client.async_connect(10.0)
+            raw = await client.async_read_full(12.0)
+        except LanAuthError as err:
+            return None, f"设备拒绝登录（passcode 不匹配）：{err}"
+        except (LanError, OSError, TimeoutError) as err:
+            return None, f"连接 {host}:{port} 失败：{err}"
+        finally:
+            await client.async_close()
+        # 用数据点表反查 product_key 拿不到，靠发现结果补；这里先给出点数供校验
+        return {"host": host, "port": port, "points": len(raw)}, ""
+
+    async def async_step_local(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        err = ""
+        discovered: list[dict[str, Any]] = []
+        if user_input is None:
+            # 第一次进入：先自动发现，把结果做成下拉选项
+            try:
+                discovered = await async_discover(3.0)
+            except Exception:  # noqa: BLE001  发现失败不影响手动填 IP
+                _LOGGER.debug("局域网自动发现失败", exc_info=True)
+
+        if user_input is not None:
+            host = str(user_input[CONF_HOST]).strip()
+            port = int(user_input.get(CONF_LAN_PORT) or DEFAULT_LAN_PORT)
+            info, err = await self._try_local(host, port)
+            if info is not None:
+                matched = next((d for d in discovered if d["host"] == host), None)
+                did = (matched or {}).get("did") or (
+                    self._entry.data.get(CONF_DID) if self._entry else ""
+                )
+                product_key = (matched or {}).get("product_key") or (
+                    self._entry.data.get(CONF_PRODUCT_KEY) if self._entry else ""
+                )
+                data = {
+                    CONF_CONNECTION: CONNECTION_LOCAL,
+                    CONF_HOST: host,
+                    CONF_LAN_PORT: port,
+                    CONF_BYTEORDER: DEFAULT_BYTEORDER,
+                }
+                if did:
+                    data[CONF_DID] = did
+                if product_key:
+                    data[CONF_PRODUCT_KEY] = product_key
+
+                if self._entry is not None:
+                    merged = {**self._entry.data, **data}
+                    return self.async_update_reload_and_abort(self._entry, data=merged)
+
+                if not did:
+                    # 手动填 IP 且发现没拿到 DID：用 host 当唯一 ID 兜底
+                    await self.async_set_unique_id(f"local-{host}")
+                    self._abort_if_unique_id_configured()
+                else:
+                    await self.async_set_unique_id(did)
+                    self._abort_if_unique_id_configured()
+                title = (matched or {}).get("did") or f"中广两联供 ({host})"
+                return self.async_create_entry(title=title, data=data)
+            errors = {"base": "cannot_connect"}
+
+        # 发现结果做成下拉选项；发现不到就让用户手填 IP
+        if discovered:
+            choices = {
+                d["host"]: f'{d["host"]}  ({d.get("mac", "")} {d.get("gagent_version", "")})'.strip()
+                for d in discovered
+            }
+            host_field = vol.In(choices)
+            default_host = (
+                self._entry.data.get(CONF_HOST)
+                if self._entry and self._entry.data.get(CONF_HOST) in choices
+                else next(iter(choices))
+            )
+        else:
+            host_field = str
+            default_host = self._entry.data.get(CONF_HOST, "") if self._entry else ""
+
+        return self.async_show_form(
+            step_id="local",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_HOST, default=default_host): host_field,
+                    vol.Optional(
+                        CONF_LAN_PORT,
+                        default=(self._entry.data.get(CONF_LAN_PORT, DEFAULT_LAN_PORT)
+                                 if self._entry else DEFAULT_LAN_PORT),
+                    ): int,
+                }
+            ),
+            errors=errors,
+            description_placeholders={
+                "error": err or "none",
+                "found": str(len(discovered)) if discovered else "0",
+            },
+        )
+
+    @staticmethod
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> "OptionsFlow":
+        return OptionsFlow()
+
+
+class OptionsFlow(config_entries.OptionsFlow):
+    """选项：在云端 / 局域网之间切换，或改设备 IP。"""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        entry = self.config_entry
+        current = entry.data.get(CONF_CONNECTION, CONNECTION_CLOUD)
+        errors: dict[str, str] = {}
+        err = ""
+
+        if user_input is not None:
+            target = user_input[CONF_CONNECTION]
+            if target == CONNECTION_LOCAL:
+                host = str(user_input.get(CONF_HOST) or entry.data.get(CONF_HOST, "")).strip()
+                port = int(user_input.get(CONF_LAN_PORT) or DEFAULT_LAN_PORT)
+                info, err = await _try_local_static(host, port)
+                if info is None:
+                    errors = {"base": "cannot_connect"}
+                else:
+                    data = {
+                        **entry.data,
+                        CONF_CONNECTION: CONNECTION_LOCAL,
+                        CONF_HOST: host,
+                        CONF_LAN_PORT: port,
+                        CONF_BYTEORDER: DEFAULT_BYTEORDER,
+                    }
+                    self.hass.config_entries.async_update_entry(entry, data=data)
+                    await self.hass.config_entries.async_reload(entry.entry_id)
+                    return self.async_create_entry(title="", data={})
+            else:
+                if not entry.data.get(CONF_TOKEN):
+                    errors = {"base": "need_cloud_login"}
+                else:
+                    data = {**entry.data, CONF_CONNECTION: CONNECTION_CLOUD}
+                    self.hass.config_entries.async_update_entry(entry, data=data)
+                    await self.hass.config_entries.async_reload(entry.entry_id)
+                    return self.async_create_entry(title="", data={})
+
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_CONNECTION, default=current): vol.In(
+                        [CONNECTION_CLOUD, CONNECTION_LOCAL]
+                    ),
+                    vol.Optional(
+                        CONF_HOST, default=entry.data.get(CONF_HOST, "")
+                    ): str,
+                    vol.Optional(
+                        CONF_LAN_PORT,
+                        default=entry.data.get(CONF_LAN_PORT, DEFAULT_LAN_PORT),
+                    ): int,
+                }
+            ),
+            errors=errors,
+            description_placeholders={"error": err or "none"},
+        )
+
+
+async def _try_local_static(host: str, port: int) -> tuple[dict[str, Any] | None, str]:
+    client = LanClient(host, port)
+    try:
+        await client.async_connect(10.0)
+        raw = await client.async_read_full(12.0)
+        return {"host": host, "port": port, "points": len(raw)}, ""
+    except LanAuthError as err:
+        return None, f"设备拒绝登录：{err}"
+    except (LanError, OSError, TimeoutError) as err:
+        return None, f"连接 {host}:{port} 失败：{err}"
+    finally:
+        await client.async_close()

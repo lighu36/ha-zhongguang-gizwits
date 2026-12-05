@@ -9,7 +9,7 @@
 
 > 非官方项目，与中广欧特斯、机智云（Gizwits）没有任何关系。接口来自对 App 网络请求的观察，厂商随时可能改动。控制的是真实的采暖/制冷设备，请自行评估风险。
 
-English summary: unofficial Home Assistant integration for Zhongguang/Outes air-to-water heat pumps controlled by the "中广舒适家" app (Gizwits cloud). Cloud polling; sign in with the app's phone number + password; tokens renew automatically.
+English summary: unofficial Home Assistant integration for Zhongguang/Outes air-to-water heat pumps controlled by the "中广舒适家" app (Gizwits). Two transports: **direct local LAN connection to the device** (no cloud, no account) or Gizwits cloud polling (phone + password, tokens renew automatically).
 
 ---
 
@@ -19,6 +19,7 @@ English summary: unofficial Home Assistant integration for Zhongguang/Outes air-
 - [功能一览](#功能一览)
 - [安装](#安装)
 - [登录方式](#登录方式)
+- [局域网直连（不走云端）](#局域网直连不走云端)
 - [使用说明](#使用说明)
   - [实体清单](#实体清单)
   - [控制怎么用](#控制怎么用)
@@ -138,7 +139,8 @@ mv zhongguang_gizwits zhongguang_gizwits.bak
 
 | 方式 | 需要什么 | token 失效后 |
 |---|---|---|
-| 手机号 + 密码 | 中广 App「密码登录」用的账号；没设过密码的先在 App 里设一个 | **自动重新登录**（推荐） |
+| **局域网直连** | 设备 IP（会自动发现）；HA 与热泵在同一局域网 | 不涉及，**不需要账号** |
+| 手机号 + 密码 | 中广 App「密码登录」用的账号；没设过密码的先在 App 里设一个 | 自动重新登录 |
 | 粘贴加密登录请求 | 抓包得到的 `POST app.outes.com/app/smart_home/login/pwd` 请求体（JSON） | 自动重新登录；不保存明文密码；改了 App 密码要重新粘贴 |
 | User Token | 抓包得到的 `X-Gizwits-User-token` 请求头和设备 DID | 只能手动再换 |
 
@@ -149,6 +151,50 @@ mv zhongguang_gizwits zhongguang_gizwits.bak
 - **账号或密码被拒会立即停止并要求重新验证**，不会反复尝试，避免账号被锁
 
 账号、密码（或加密串）和 token 保存在 HA 本机的配置条目里（`.storage/core.config_entries`），与其他需要登录的集成一样。
+
+---
+
+## 局域网直连（不走云端）
+
+除了走机智云服务器，还可以让 HA **直接连设备的局域网端口**。两种方式读到的字段名、取值完全一致，所有实体不需要任何改动。
+
+| | 云端 | 局域网直连 |
+|---|---|---|
+| 依赖 | `api.gizwits.com` 可用 | 只要 HA 和设备在同一局域网 |
+| 需要账号 | 是 | **否** |
+| 断网 | 不可用 | **可用** |
+| 延迟 | 受服务器与网络影响 | 局域网内，通常 < 100 ms |
+| 厂商停服 | 失效 | **不受影响** |
+
+### 怎么切换
+
+- **新建**：添加集成 → 选「局域网直连」→ 从自动发现列表里选设备（选不到就手填 IP）。
+- **已有条目**：设置 → 设备与服务 → 中广舒适家 → **配置** → 在「连接方式」里改。
+  切到局域网会先试连一次，连不上不会保存，原配置保持不变。
+
+### 原理
+
+设备固件里的 GAgent 自带一个局域网服务：
+
+| 端口 | 协议 | 用途 |
+|---|---|---|
+| UDP 12414 | 二进制 | 设备发现 |
+| TCP 12416 | 二进制 | passcode / 登录 / 读状态 / 下发控制 / 心跳 |
+
+集成会取 passcode、登录，然后每 5 秒读一次全量状态，同时监听设备主动上报的增量。心跳 10 秒一次。
+
+> 注：Windows 上把 UDP 发往 `255.255.255.255` 常常出不去，所以发现用的是各网段的**定向广播**（如 `192.168.3.255`），由本机 IP 自动推算。如果自动发现失败，直接手填设备 IP 即可。
+
+### 安全提醒
+
+**passcode 在局域网内不需要任何认证就能取到**，这是 GAgent 的设计。也就是说，任何能连上 12414/12416 的设备都能读取并控制你的热泵。建议：
+
+- 不要把这台设备或这两个端口暴露到公网
+- 有条件的话把 IoT 设备放在独立的 VLAN / 访客网络
+
+### 兼容性
+
+本地模式用的是数据点 schema（`product_key` 对应的点位表），字段 id 与名称内置于 `lan_client.py` 的 `DP_ATTRS`。当前只收录了本机型（`2deb4968b90941e1a90efc0f691bf69d`，764 个点位）的映射；换其它机型需要重新对照。
 
 ---
 
@@ -331,6 +377,46 @@ POST https://api.gizwits.com/app/control/{did}
 | `Slv1_InAcU1` | AC 输入电压 | 原始值 ×10 = V |
 | `Slv1_CompRunFreq` | 压缩机频率 | 0 表示停机 |
 | `Slv1_CompPhaseI1` | 压缩机相电流 | 单位 A |
+
+### 局域网协议
+
+帧格式（`lan_client.py`）：
+
+```
+魔术字 4B 00 00 00 03 | 长度 varint(LEB128) | flag 1B | cmd 2B 大端 | payload
+```
+
+长度统计 `flag + cmd + payload`，**不含**魔术字和长度字段本身。长度 >127 时占 2 字节
+（全量快照 `720 = d0 05`），只按 1 字节解析会错位。
+
+| cmd | 方向 | 用途 |
+|---|---|---|
+| `0x0003` / `0x0004` | UDP 12414 | 发现请求 / 应答 |
+| `0x0006` / `0x0007` | TCP 12416 | 取 passcode |
+| `0x0008` / `0x0009` | TCP | 登录（payload `00` = 成功） |
+| `0x0090` / `0x0091` | TCP | 读：payload `12` 要全量、`02` 要增量 |
+| `0x0093` / `0x0094` | TCP | 控制（带 4B 序号，设备原样回显） |
+| `0x0015` / `0x0016` | TCP | 心跳 |
+
+数据点编码（`protocolType = var_len`）：
+
+```
+body = [ flags : ceil(764/8) = 96 字节 ][ values ]
+flags[95 - id//8] |= 1 << (id % 8)          // 字节倒序 + 字节内 LSB 优先
+values = bool 位流(连续) → uint8 序列 → uint16 序列
+```
+
+本机 764 点：bool 404（id 0–403）、uint8 151（id 404–554）、uint16 209（id 555–763），
+全量 values 恰好 620 字节。
+
+三个实测踩过的坑：
+
+1. **数值是大端**。官方 MCU 文档写小端，但本机固件实测大端（大端 360/360 落在
+   schema 区间内，小端只有 297/360）。
+2. **bool 段宽度 = ceil(本次置位的 bool 数 / 8)**，不是全部 bool 的总宽度。写控制帧时
+   多留零字节会让数值段整体错位——表现为写 47.0 读回 22.0、模式被误改。
+3. **`0x94` 的 ACK 不代表生效**。设备无论写入是否成功都回同一个 ACK，必须回读确认。
+   集成在下发后会立刻读一次全量。
 
 </details>
 
