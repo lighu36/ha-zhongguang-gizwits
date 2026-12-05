@@ -4,7 +4,7 @@ DOMAIN = "zhongguang_gizwits"
 # 机智云服务端只接受 TLS1.2 + AES128-SHA（无前向保密的老套件），HA 默认密码套件
 # 不包含它，所以会话用 SSLCipherList.INSECURE（仍校验证书，只放宽套件）。
 API_BASE = "https://api.gizwits.com"
-DEFAULT_SCAN_INTERVAL = 10
+DEFAULT_SCAN_INTERVAL = 5  # 2026-12-06 用户要求缩短轮询：10 秒 → 5 秒
 MANUFACTURER = "中广欧特斯 (Gizwits)"
 
 CONF_APP_ID = "app_id"
@@ -37,6 +37,105 @@ CTRL_TEMPLATE = "05000008006400dc1122000000640000"   # 仅作长度/格式参考
 
 # 字段解码只在这个 product_key 上对照过线控器面板（其他型号可能不同）
 VERIFIED_PRODUCT_KEYS = {"fb80943e1165424baab2529ca3bdc2ac"}
+
+# 用户临时加入：仅抑制“未经面板对照验证”的日志警告，不代表传感器映射已验证。
+# 等 raw_attrs 与线控器读数对照完成后，再从这里移除并按实际映射处理。
+MUTED_PRODUCT_KEYS = {"2deb4968b90941e1a90efc0f691bf69d"}
+
+# 这台机器上报的是扁平命名变量，而不是 Mst_Temp / Slv1_Sensor 打包十六进制。
+# 字段名来自用户 raw_attrs，含义为按变量名推断，尚未与线控器面板逐项确认。
+NAMED_PRODUCT_KEY = "2deb4968b90941e1a90efc0f691bf69d"
+
+# (sensor_key, 名称, raw_attrs 字段名, 类别, 默认启用)
+# 类别只标“明显可信”的 temperature/frequency，其余先用 raw，避免给错单位。
+NAMED_SENSOR_KEYS = [
+    ("pk_data_room_temp", "室内温度", "Data_RoomTemp", "temp", True),
+    ("pk_data_in_water_temp", "进水温度", "Data_InWaterTemp", "temp", True),
+    ("pk_data_tank_temp", "水箱温度", "Data_TankTemp", "temp", False),
+    ("pk_slv1_t_s", "1号机 吸气温度", "Slv1_C1_Ts", "temp", True),  # 面板对照确认 12.5
+    ("pk_slv1_t_c", "1号机 蒸发温度", "Slv1_C1_Tc", "temp", True),  # 面板对照确认
+    ("pk_slv1_t_d", "1号机 排气温度", "Slv1_C1_Td", "temp", True),  # 面板对照确认 65.5 °C
+    ("pk_slv1_t_def", "1号机 翅片温度", "Slv1_C1_Tdef", "temp", True),  # 面板对照确认
+    ("pk_slv1_tao", "1号机 室外环境温度", "Slv1_Tao", "temp", True),  # 面板对照确认 19.1
+    ("pk_slv1_tin_ac", "1号机 回水温度", "Slv1_TinAC", "temp", True),  # 面板对照确认 43.1
+    ("pk_slv1_tout_ac", "1号机 出水温度", "Slv1_ToutAC", "temp", True),  # 面板对照确认 46.7
+    ("pk_slv1_pim_temp", "1号机 IPM温度", "Slv1_PimTemp1", "temp", True),
+    ("pk_slv1_driver_temp", "1号机 PFC温度", "Slv1_DriverTemp1", "temp", True),  # 面板对照确认：PFC温度 49，JSON 50
+    ("pk_slv1_comp_freq", "1号机 压缩机频率", "Slv1_CompRunFreq", "freq", True),
+    ("pk_slv1_pd_t", "1号机 排气压力", "Slv1_Pd_t", "pressure", True),  # 面板对照确认：49.5 → 29.8 bar，系数 0.6
+    ("pk_slv1_busbar_u", "1号机 母线电压", "Slv1_BusbarU1", "volt", True),
+    ("pk_slv1_in_ac_u", "1号机 输入电压", "Slv1_InAcU1", "volt", True),
+    ("pk_slv1_comp_i", "1号机 压缩机相电流", "Slv1_CompPhaseI1", "current", True),  # 面板对照确认 17.0 A
+    ("pk_slv1_in_ac_i", "1号机 AC输入电流(原始)", "Slv1_InAcI1", "raw", False),
+    ("pk_slv1_fan1", "1号机 直流风机1", "Slv1_DcFan1Spd1", "fan", True),   # 单位待面板确认
+    ("pk_slv1_fan2", "1号机 直流风机2", "Slv1_DcFan2Spd1", "fan", True),   # 单位待面板确认
+    ("pk_slv1_exv_cold", "1号机 制冷阀步数", "Slv1_C1_ExvColdSteb", "raw", True),
+    ("pk_slv1_exv_hot", "1号机 制热阀步数", "Slv1_C1_ExvHotSteb", "raw", True),
+    ("pk_slv1_acpump", "1号机 水泵", "Slv1__ACPump", "raw", False),
+    ("pk_data_runstate", "运行状态", "Data_RunState", "raw", False),
+    ("pk_cmd_power", "电源命令", "Cmd_Power", "raw", False),
+    ("pk_para_mode", "模式参数(2=制热)", "Para_Mode", "raw", False),
+    ("pk_para_room_set", "室内设定温度", "Para_RoomSetTemp", "temp", False),
+    ("pk_para_heat_set", "制热设定水温", "Para_HeatSetTemp1", "temp", True),  # 官方 App 改温度后此字段变化，确认为真正的制热设定水温
+    ("pk_para_cold_set", "制冷设定水温", "Para_ColdSetTemp1", "temp", True),  # 与 Para_HeatSetTemp1 对称；官方 App 切制冷时此字段=10
+    ("pk_para_tank_set", "水箱设定温度", "Para_WaterTankSetTemp", "temp", False),
+    ("pk_ctrl_softver", "控制板软件版本", "Ctrl_SoftVer", "raw", False),
+    ("pk_slv1_softver", "1号机软件版本", "Slv1_SoftVer", "raw", False),
+]
+
+# 用户对照面板确认的缩放：
+#   电压 ×10（53.9 → 539 V，41.1 → 411 V）
+#   排气压力 ×0.6（49.5 → 29.7 ≈ 面板 29.8 bar；2026-12-05 同刻对比）
+#   软件版本 ×100（2.1 → 面板 210）
+NAMED_SENSOR_SCALE = {
+    "pk_slv1_busbar_u": 10,
+    "pk_slv1_in_ac_u": 10,
+    "pk_slv1_pd_t": 0.6,
+    "pk_slv1_softver": 100,
+}
+
+# 命名变量型号（本机）没有 Ctrl_Set，控制改走 Para_/Cmd_ 命名字段。
+# 先只接制热目标水温一个字段，用户在线控器上确认后再扩展其它控制。
+# 2026-12-06 用户用官方 App 改制热温度，只有 Para_HeatSetTemp1 变化（→40.5），
+# 证实它才是真正的可写制热设定水温；Para_HeatSetTemp(=20) 不是面板上的设定值。
+NAMED_HEAT_SETPOINT_ATTR = "Para_HeatSetTemp1"
+NAMED_HEAT_SETPOINT_RANGE = (22.0, 55.0)   # 2026-12-06 用户按线控器确认：制热 22–55 °C
+NAMED_HEAT_SETPOINT_STEP = 0.5              # 面板可设 40.5，说明支持 0.5 步进
+
+# 制冷设定：与制热对称，走 Para_ColdSetTemp1（官方 App 切制冷时该字段=10）。
+# 用户确认线控器有制冷调温，2026-12-06 起开放实体；范围 10–30 °C，步长同制热 0.5。
+NAMED_COLD_SETPOINT_ATTR = "Para_ColdSetTemp1"
+NAMED_COLD_SETPOINT_RANGE = (10.0, 30.0)
+NAMED_COLD_SETPOINT_STEP = 0.5
+
+# 2026-12-06 官方 App 对照确认：Cmd_Power 1=开/0=关；Para_Mode 1=制冷/2=制热。
+NAMED_POWER_ATTR = "Cmd_Power"
+NAMED_MODE_ATTR = "Para_Mode"
+NAMED_MODE_MAP = {1: "cool", 2: "heat"}
+
+# 本机「1号机组状态」第3页开关状态 → binary_sensor。
+# (key, 名称, 原始字段, 亮起规则, 图标)
+#   规则: "one" = 值==1 亮; "nz" = 值!=0 亮; "z" = 值==0 亮(故障位取反); "gt0" = 值>0 亮
+# 只列 raw_attrs 里确实有字段的项；交流风机/PFC开关/升频/降频/稳频/
+# 油温加热带/底盘电加热 云端未上报，做实体永远未知，故不建。
+# 2026-12-06 补充：Slv1_PComOverHeatHalt = 压缩机过热停机保护（0=正常）。
+NAMED_BINARY_SENSORS = [
+    ("pk_bs_compressor",  "1号机 压缩机",      "Slv1_CompRunFreq",    "gt0", "mdi:cog"),
+    ("pk_bs_pump",        "1号机 水泵状态",    "Slv1__ACPump",        "one", "mdi:pump"),
+    ("pk_bs_fourway",     "1号机 四通阀",      "Slv1_FourWay",        "one", "mdi:valve"),
+    ("pk_bs_evihyd",      "1号机 增焓电磁阀",  "Slv1_EviHyd",         "one", "mdi:valve"),
+    ("pk_bs_defrost",     "1号机 除霜",        "Slv1_C1_DefAC",       "one", "mdi:snowflake-melt"),
+    ("pk_bs_elec_heat",   "1号机 电加热",      "Mst_ACElecHeat",      "one", "mdi:heating-coil"),
+    ("pk_bs_alarm",       "1号机 报警保护",    "Err_Unit",            "nz",  "mdi:alert-circle"),
+    ("pk_bs_driver",      "1号机 驱动器状态",  "Slv1_CompDriverFail", "z",   "mdi:cog-outline"),
+    ("pk_bs_overheat",    "1号机 压缩机过热停机保护", "Slv1_PComOverHeatHalt", "nz", "mdi:thermometer-alert"),
+    ("pk_bs_antifreeze",  "1号机 防冻保护",    "Mst_ACAntiFreeze",    "nz",  "mdi:snowflake"),
+    ("pk_bs_remote_off",  "1号机 远程关机",    "Mst_RemotePwrOff",    "nz",  "mdi:power-off"),
+    ("pk_bs_dcpump",      "1号机 直流水泵",    "Slv1_DCPump",         "one", "mdi:pump"),
+    # 2026-12-06 实验：所有 Para_Rev* 保留位中唯独 Para_Rev2 非零(=3)，
+    # 厂商常把地暖阀/生活热水切换等扩展功能塞进保留位。待面板切换地暖阀验证。
+    ("pk_bs_floor_valve", "1号机 地暖电磁阀(测试)", "Para_Rev2", "nz", "mdi:valve"),
+]
 
 HVAC_MODE_TO_BYTE = {"cool": 0x01, "heat": 0x08}
 BYTE_TO_HVAC_MODE = {v: k for k, v in HVAC_MODE_TO_BYTE.items()}
@@ -110,117 +209,3 @@ EXV_KEYS = [
 # 云端只有这一位（待机水泵亮时它为0）→ 云端不镜像第3页，这位随压缩机组一起开关；变化即报，是最准的启停沿
 RUN_REQUEST_BYTE = 0
 RUN_REQUEST_MASK = 0x04
-
-# ---------------------------------------------------------------------------
-# 散字段机型（新一代主控板）
-# ---------------------------------------------------------------------------
-# 这类设备的 product_key 不在打包 hex 机型之列。数据点以「具名标量」上报，
-# 值已经是物理量（温度就是 °C），不需要 ×0.1 缩放。
-# 用 product_key 识别，避免误判；未登记的机型仍走原来的打包 hex 分支。
-SCATTER_PRODUCT_KEYS = {"2deb4968b90941e1a90efc0f691bf69d"}
-
-# 传感器定义格式：(key, 名称, 原始字段名, kind, 默认启用, 备注)
-# kind: temp / volt / freq / steps / raw / pressure
-# 字段名中的 {N} 会展开为从机编号 1..8，实现 8 台从机全覆盖。
-# value 已是物理量（温度即 °C），无需缩放。
-# 备注标「待确认」的含义尚未用线控器面板逐项核对，按英文命名推测接入。
-
-# 从机级字段模板（每台从机结构一致）
-# 注意：只在「已接入的从机」上建实体（见 ZGCoordinator.active_slaves），
-# 所以这里全部默认启用，不会因为 8 台从机全建而造成实体刷屏。
-_SCATTER_SLV_TEMPLATE = [
-    ("outdoor_temp",       "室外环境温度",    "Tao",            "temp",  True,  ""),
-    ("discharge_temp",     "排气温度",        "C1_Td",          "temp",  True,  ""),
-    ("suction_temp",       "吸气温度",        "C1_Ts",          "temp",  True,  "含义待线控器确认"),
-    ("condensing_temp",    "冷凝温度",        "C1_Tc",          "temp",  True,  "含义待线控器确认"),
-    ("evap_defrost_temp",  "蒸发/除霜温度",   "C1_Tdef",        "temp",  True,  "含义待线控器确认"),
-    ("discharge_sat_temp", "排气饱和温度",    "Pd_t",           "temp",  True,  "含义待线控器确认"),
-    ("ipm_temp",           "IPM 模块温度",    "PimTemp1",       "temp",  True,  ""),
-    ("driver_temp",        "驱动板温度",      "DriverTemp1",    "temp",  True,  ""),
-    ("ac_in_temp",         "电控进风温度",    "TinAC",          "temp",  True,  "含义待确认"),
-    ("ac_out_temp",        "电控出风温度",    "ToutAC",         "temp",  True,  "含义待确认"),
-    ("compressor_freq",    "压缩机频率",      "CompRunFreq",    "freq",  True,  ""),
-    ("comp_phase_current", "压缩机相电流",    "CompPhaseI1",    "raw",   True,  "单位待确认"),
-    ("exv_heat_steps",     "制热阀 EXV 步数", "C1_ExvHotSteb",  "steps", True,  ""),
-    ("exv_cool_steps",     "制冷阀 EXV 步数", "C1_ExvColdSteb", "steps", True,  ""),
-    ("fan1_speed",         "直流风机1转速",   "DcFan1Spd1",     "raw",   True,  ""),
-    ("fan2_speed",         "直流风机2转速",   "DcFan2Spd1",     "raw",   True,  ""),
-    ("busbar_voltage",     "母线电压",        "BusbarU1",       "volt",  True,  "量程待确认"),
-    ("ac_input_voltage",   "交流输入电压",    "InAcU1",         "volt",  True,  "量程待确认，非标准电压"),
-    ("ac_input_current",   "交流输入电流",    "InAcI1",         "raw",   True,  "单位待确认"),
-    ("four_way",           "四通阀",          "FourWay",        "raw",   True,  "0/1 状态，含义待确认"),
-    ("water_pump_ac",      "交流水泵",        "_ACPump",        "raw",   True,  "0/1 状态"),
-    ("water_pump_dc",      "直流水泵",        "DCPump",         "raw",   True,  "0/1 状态"),
-    ("exv_hydraulic",      "电子膨胀阀开度",  "EviHydSteb",     "steps", True,  "含义待确认"),
-]
-
-# 整机级字段（无从机前缀）
-_SCATTER_GLOBAL_TEMPLATE = [
-    ("panel_room_temp",    "线控器室内温度",  "Data_RoomTemp",      "temp", True,  ""),
-    ("in_water_temp",      "进水温度",        "Data_InWaterTemp",   "temp", True,  ""),
-    ("tank_temp",          "水箱温度",        "Data_TankTemp",      "temp", True,  ""),
-    ("room_setpoint",      "室内设定温度",    "Para_RoomSetTemp",   "temp", True,  "设定值（只读展示）"),
-    ("heat_setpoint",      "制热设定水温",    "Para_HeatSetTemp",   "temp", True,  "设定值（只读展示）"),
-    ("cool_setpoint",      "制冷设定水温",    "Para_ColdSetTemp",   "temp", True,  "设定值（只读展示）"),
-    ("tank_setpoint",      "水箱设定温度",    "Para_WaterTankSetTemp", "temp", True, "设定值（只读展示）"),
-]
-
-def _build_scatter_sensors() -> list[tuple[str, str, str, str, bool, str, int]]:
-    """展开从机模板为 8 台 + 整机字段。
-
-    第 7 项为从机号（0 表示整机级字段），平台层据此跳过未接入的从机。
-    """
-    out: list[tuple[str, str, str, str, bool, str, int]] = []
-    for n in range(1, 9):
-        for key, name, field, kind, enabled, note in _SCATTER_SLV_TEMPLATE:
-            # 从机1 不加编号后缀，保持与旧版 unique_id 兼容；从机2..8 加 _sN
-            suffix = "" if n == 1 else f"_s{n}"
-            out.append((f"{key}{suffix}", f"从机{n} {name}",
-                        f"Slv{n}_{field}", kind, enabled, note, n))
-    for key, name, field, kind, enabled, note in _SCATTER_GLOBAL_TEMPLATE:
-        out.append((key, name, field, kind, enabled, note, 0))
-    return out
-
-SCATTER_SENSORS = _build_scatter_sensors()
-
-# 从机级字段模板的公开别名（协调器用它判定哪些从机真正接入）
-SCATTER_SLV_TEMPLATE = _SCATTER_SLV_TEMPLATE
-
-# 散字段机型提供的全部传感器 key（用于升级后解禁被旧版默认禁用的实体）
-SCATTER_SENSOR_KEYS = {s[0] for s in SCATTER_SENSORS}
-
-# 打包 hex 机型遗留的 key：散字段机型升级后要从实体注册表里清掉，否则一直「不可用」
-PACKED_LEGACY_KEYS = (
-    {k for k, *_ in MST_TEMP_KEYS}
-    | {k for k, *_ in SLV1_KEYS}
-    | {k for k, *_ in EXV_KEYS}
-)
-
-# 未接从机 / 无效数据时设备上报的哨兵值，解析时跳过
-SCATTER_INVALID_VALUES = {-50, -500}
-
-SCATTER_SUPERHEAT_KEY = "discharge_superheat"  # 复用已有 key，保持 unique_id 稳定（从机1）
-SCATTER_SUPERHEAT_NAME = "排气过热度"
-
-def build_superheat_keys() -> list[tuple[str, str, bool]]:
-    """每从机的排气过热度 (key, 名称, 默认启用)。从机1 用旧 key，其余加 _sN。"""
-    out = [(SCATTER_SUPERHEAT_KEY, "排气过热度", True)]
-    for n in range(2, 9):
-        out.append((f"{SCATTER_SUPERHEAT_KEY}_s{n}", f"从机{n} {SCATTER_SUPERHEAT_NAME}", False))
-    return out
-
-SCATTER_SUPERHEAT_KEYS = build_superheat_keys()
-
-# --- 散字段机型的控制字段（基于诊断数据推断，未经线控器实测）---
-# 依据：诊断快照中 Cmd_Power=1(开机)、Para_Mode=2、Para_HeatSetTemp=20(有效)、
-# Para_ColdSetTemp=-15(无效占位，低于 Para_ColdSetTempMin=10) → 推断当前为制热。
-# 若实测与推断不符，只需改这里两处映射，无需动协调器逻辑。
-SCATTER_CTRL_POWER = "Cmd_Power"
-SCATTER_CTRL_MODE = "Para_Mode"
-SCATTER_CTRL_HEAT_TEMP = "Para_HeatSetTemp"
-SCATTER_CTRL_COOL_TEMP = "Para_ColdSetTemp"
-# 模式值 → HA 模式。2=制热、1=制冷 为推断；实测不符请调这里。
-SCATTER_MODE_TO_HA = {2: "heat", 1: "cool"}
-SCATTER_HA_TO_MODE = {v: k for k, v in SCATTER_MODE_TO_HA.items()}
-# 温度值写入时乘以的倍数（诊断中设定值是整数摄氏度，直接用 1）
-SCATTER_TEMP_SCALE = 1
