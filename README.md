@@ -26,6 +26,7 @@ English summary: unofficial Home Assistant integration for Zhongguang/Outes air-
   - [已知限制](#已知限制)
 - [排查问题](#排查问题)
 - [协议备忘](#协议备忘)
+- [版本与更新日志](#版本与更新日志)
 - [反馈](#反馈)
 - [许可](#许可)
 
@@ -59,10 +60,14 @@ English summary: unofficial Home Assistant integration for Zhongguang/Outes air-
 |---|---|---|
 | 外机开关 | `switch` | 开 / 关，写 `Cmd_Power` |
 | 运行模式 | `select` | 制热 / 制冷（只切模式，**不顺带开机**），写 `Para_Mode` |
-| 制热目标水温 | `number` | 22–55 °C，步进 0.5，写 `Para_HeatSetTemp1` |
-| 制冷目标水温 | `number` | 10–30 °C，步进 0.5，写 `Para_ColdSetTemp1` |
+| 目标水温 | `number` | **滑块**，一个实体随模式自动换字段与量程：制热 22–55 °C 写 `Para_HeatSetTemp1`，制冷 10–30 °C 写 `Para_ColdSetTemp1` |
 
-两个设定值各自独立，任何模式下都能改。越界直接拒绝，不会下发。
+「目标水温」只有一个实体，避免两个温度框来回切：
+
+- 呈现方式是**滑块**（不是数字输入框），0.5 °C 一步，线性拖动
+- 上下限跟着「运行模式」自动变：制热 22–55 °C、制冷 10–30 °C
+- 只调温度，**不擅自切模式**；超出当前模式限位的写入会被夹到边界，并按 0.5 对齐后再下发
+- 属性里能看到 `setpoint_mode`、`raw_field`、`raw_value`、`limit_min` / `limit_max`，方便对照实际下发的字段
 
 范围来自线控器实测（面板可设 40.5，说明支持 0.5 步进）。
 
@@ -207,8 +212,7 @@ mv zhongguang_gizwits zhongguang_gizwits.bak
 ```
 外机开关              switch.zhongguang_wai_ji_kai_guan
 运行模式              select.zhongguang_yun_xing_mo_shi
-制热目标水温(直控)     number.zhongguang_zhi_re_mu_biao_shui_wen
-制冷目标水温(直控)     number.zhongguang_zhi_leng_mu_biao_shui_wen
+目标水温              number.zhongguang_mu_biao_shui_wen
 室内温度              sensor.zhongguang_shi_nei_wen_du
 出水温度              sensor.zhongguang_1_hao_ji_chu_shui_wen_du
 回水温度              sensor.zhongguang_1_hao_ji_hui_shui_wen_du
@@ -237,12 +241,14 @@ mv zhongguang_gizwits zhongguang_gizwits.bak
 
 **调水温**
 
-两个 number 实体各自独立：
+只有一个「目标水温」实体，**滑块式**线性调节，上下限随「运行模式」自动切换：
 
-- 「制热目标水温」写 `Para_HeatSetTemp1`
-- 「制冷目标水温」写 `Para_ColdSetTemp1`
+| 当前模式 | 写入字段 | 滑块范围 | 步长 |
+|---|---|---|---|
+| 制热 | `Para_HeatSetTemp1` | 22–55 °C | 0.5 °C |
+| 制冷 | `Para_ColdSetTemp1` | 10–30 °C | 0.5 °C |
 
-任何模式下都能改，不会因为你当前在制热就不让改制冷的设定值。改完去线控器面板确认一下是否真的生效。
+拖动滑块松手即下发；超出当前模式限位的值会被夹到边界，并按 0.5 °C 对齐后再写。改完去线控器面板确认一下是否真的生效。
 
 **仪表盘示例**
 
@@ -252,7 +258,7 @@ title: 中广热泵
 entities:
   - entity: switch.zhongguang_wai_ji_kai_guan
   - entity: select.zhongguang_yun_xing_mo_shi
-  - entity: number.zhongguang_zhi_re_mu_biao_shui_wen
+  - entity: number.zhongguang_mu_biao_shui_wen
   - entity: sensor.zhongguang_1_hao_ji_chu_shui_wen_du
   - entity: sensor.zhongguang_1_hao_ji_hui_shui_wen_du
   - entity: sensor.zhongguang_1_hao_ji_ya_suo_ji_pin_lv
@@ -403,22 +409,55 @@ POST https://api.gizwits.com/app/control/{did}
 ```
 body = [ flags : ceil(764/8) = 96 字节 ][ values ]
 flags[95 - id//8] |= 1 << (id % 8)          // 字节倒序 + 字节内 LSB 优先
-values = bool 位流(连续) → uint8 序列 → uint16 序列
+values = bool 段 → uint8 序列 → uint16 序列
 ```
 
 本机 764 点：bool 404（id 0–403）、uint8 151（id 404–554）、uint16 209（id 555–763），
 全量 values 恰好 620 字节。
 
-三个实测踩过的坑：
+> ⚠️ **bool 段有两套布局，读和写不一样**（真机实测确认，这是最容易踩的坑）：
+>
+> | 帧类型 | bool 段布局 | 宽度 |
+> |---|---|---|
+> | 全量快照（`0x91`，payload `12`） | **大端位图**，bit 位置直接对应数据点 id | 固定 51 字节 |
+> | 增量上报（`0x94` / push，payload `02`） | **紧凑位流**，按本次置位的 bool 顺序排 | ceil(本次置位个数 / 8) |
+>
+> 早期实现两处都按紧凑位流解，导致全量快照里 `Cmd_Power` 被解成 0，
+> HA 里表现为「点开外机开关立刻回弹」。`decode_body` 现在用 `bool_layout`
+> 参数区分 `BOOL_LAYOUT_BITMAP` / `BOOL_LAYOUT_PACKED`，未显式指定时按值段
+> 长度是否等于 620 字节判断。
+
+四个实测踩过的坑：
 
 1. **数值是大端**。官方 MCU 文档写小端，但本机固件实测大端（大端 360/360 落在
    schema 区间内，小端只有 297/360）。
-2. **bool 段宽度 = ceil(本次置位的 bool 数 / 8)**，不是全部 bool 的总宽度。写控制帧时
+2. **全量快照的 bool 段是 51 字节定宽位图**，不是按置位个数压缩的位流；按位流解会把
+   数值段整体读错位，传感器数值全乱。
+3. **写控制帧时 bool 段宽度 = ceil(本次置位的 bool 数 / 8)**，不是全部 bool 的总宽度。
    多留零字节会让数值段整体错位——表现为写 47.0 读回 22.0、模式被误改。
-3. **`0x94` 的 ACK 不代表生效**。设备无论写入是否成功都回同一个 ACK，必须回读确认。
+4. **`0x94` 的 ACK 不代表生效**。设备无论写入是否成功都回同一个 ACK，必须回读确认。
    集成在下发后会立刻读一次全量。
 
 </details>
+
+---
+
+## 版本与更新日志
+
+当前版本见 `custom_components/zhongguang_gizwits/manifest.json` 的 `version` 字段
+（当前 **0.7.8**）。HACS / Marketplace 按这个字段判断有没有新版本。
+
+完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。近期主要变化：
+
+| 版本 | 要点 |
+|---|---|
+| 0.7.8 | 「目标水温」合并为单个**滑块**实体，量程随运行模式自动切换（制热 22–55 / 制冷 10–30） |
+| 0.7.2 | 修复「外机开关点开立刻回弹」——局域网全量快照的 bool 段是 51 字节位图，不是紧凑位流 |
+| 0.7.1 | 修复局域网模式下控制实体不工作（`product_key` 为空导致机型误判） |
+| 0.7.0 | 新增**局域网直连**，不需要账号、不依赖云端 |
+| 0.6.0 | 散字段机型完整支持，未接入从机不建实体 |
+
+> 从 0.6.0 起本仓库只实现散字段机型，不再包含原打包 hex 机型的解析分支。
 
 ---
 
