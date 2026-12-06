@@ -5,14 +5,15 @@
     "climate.heat_pumps_air_conditioning"
   ],
   "codeowners": [
+    "@lighu36",
     "@lsl9119"
   ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/lsl9119/ha-zhongguang-gizwits",
+  "documentation": "https://github.com/lighu36/ha-zhongguang-gizwits",
   "integration_type": "device",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/lsl9119/ha-zhongguang-gizwits/issues",
+  "issue_tracker": "https://github.com/lighu36/ha-zhongguang-gizwits/issues",
   "requirements": [],
-  "version": "0.7.0"
+  "version": "0.7.8"
 }

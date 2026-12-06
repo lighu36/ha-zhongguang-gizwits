@@ -23,7 +23,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     DOMAIN,
-    NAMED_PRODUCT_KEY,
     NAMED_SENSOR_KEYS,
     NAMED_SENSOR_SCALE,
 )
@@ -40,9 +39,7 @@ async def async_setup_entry(
     entities: list[SensorEntity] = []
     # 扁平命名变量型号：按 raw_attrs 字段名生成实体，名称/单位待面板确认。
     # 旧集成的打包字段（Mst_Temp/Slv1_Sensor 等）本机不上报，已移除对应实体。
-    if coordinator.product_key == NAMED_PRODUCT_KEY or any(
-        attr in (coordinator.attrs or {}) for _key, _name, attr, _kind, _enabled in NAMED_SENSOR_KEYS
-    ):
+    if coordinator.uses_named_fields:
         entities += [
             ZGSensor(coordinator, entry, key, name, kind, enabled)
             for key, name, _attr, kind, enabled in NAMED_SENSOR_KEYS

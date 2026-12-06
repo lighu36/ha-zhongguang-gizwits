@@ -221,6 +221,10 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.encrypted: bool = bool(entry_data.get(CONF_ENCRYPTED, False))
         # 连接方式：cloud 走机智云 HTTP，local 直连设备局域网端口
         self.connection: str = entry_data.get(CONF_CONNECTION, CONNECTION_CLOUD)
+        if self.connection == CONNECTION_LOCAL and not self.product_key:
+            # 局域网解码表（lan_client.DP_ATTRS）就是按本机型号写死的，手填 IP 没发现到
+            # product_key 时按本型号兜底，否则实体平台会误判成「有 Ctrl_Set 的老型号」。
+            self.product_key = NAMED_PRODUCT_KEY
         self.host: str = entry_data.get(CONF_HOST, "")
         self.lan_port: int = int(entry_data.get(CONF_LAN_PORT, DEFAULT_LAN_PORT))
         self.byteorder: str = entry_data.get(CONF_BYTEORDER, DEFAULT_BYTEORDER)
@@ -330,6 +334,21 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     @property
     def is_local(self) -> bool:
         return self.connection == CONNECTION_LOCAL
+
+    @property
+    def uses_named_fields(self) -> bool:
+        """实体该按「命名字段」还是「Ctrl_Set 控制字」来建。
+
+        本地模式解码出来的本来就是命名字段（lan_client 的 DP_ATTRS 直接映射成
+        Slv1_ToutAC / Para_HeatSetTemp1 这些名字），所以本地模式必须走命名字段那套，
+        与 product_key 是否有值无关——手动填 IP 时发现可能没拿到 product_key。
+        """
+        if self.is_local:
+            return True
+        if self.product_key == NAMED_PRODUCT_KEY:
+            return True
+        attrs = self.attrs or {}
+        return any(attr in attrs for _key, _name, attr, _kind, _en in NAMED_SENSOR_KEYS)
 
     async def async_close(self) -> None:
         """卸载时断开局域网连接。"""
@@ -496,9 +515,7 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # 本机用扁平命名变量上报，没有 Mst_Temp / Slv1_Sensor 打包字段；
         # 原集成基于打包字段的解析与实体（永远未知）已移除。
         # 按 raw_attrs 里的字段名直接取值，含义待线控器面板确认。
-        if self.product_key == NAMED_PRODUCT_KEY or any(
-            attr in self.attrs for _key, _name, attr, _kind, _enabled in NAMED_SENSOR_KEYS
-        ):
+        if self.uses_named_fields:
             missing: list[str] = []
             for key, name, attr, _kind, _enabled in NAMED_SENSOR_KEYS:
                 val = self.attrs.get(attr)
@@ -565,20 +582,23 @@ class ZGCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 pass
             data["slv1_bit_states"] = bits
 
-        ctrl = self.attrs.get("Ctrl_Set", self._ctrl_hex)
-        try:
-            raw = bytes.fromhex(ctrl)
-            if len(raw) >= 8:
-                data["power"] = raw[0] == 0x05
-                data["mode"] = BYTE_TO_HVAC_MODE.get(raw[3])
-                data["heat_target"] = int.from_bytes(raw[6:8], "big") / 10
-                data["cool_target"] = int.from_bytes(raw[4:6], "big") / 10
-                data["target_temp"] = (
-                    data["cool_target"] if data["mode"] == "cool" else data["heat_target"]
-                )
-                data["ctrl_raw"] = ctrl
-        except ValueError:
-            _LOGGER.warning("无法解析 Ctrl_Set: %s", ctrl)
+        # 只有真读到过设备的 Ctrl_Set 才解析；否则 CTRL_TEMPLATE 只是占位长度，
+        # 解析出来的是假状态（本地模式/新装机时会出现）。本地模式没有 Ctrl_Set 这个字段。
+        if self._ctrl_known and not self.is_local:
+            ctrl = self.attrs.get("Ctrl_Set", self._ctrl_hex)
+            try:
+                raw = bytes.fromhex(ctrl)
+                if len(raw) >= 8:
+                    data["power"] = raw[0] == 0x05
+                    data["mode"] = BYTE_TO_HVAC_MODE.get(raw[3])
+                    data["heat_target"] = int.from_bytes(raw[6:8], "big") / 10
+                    data["cool_target"] = int.from_bytes(raw[4:6], "big") / 10
+                    data["target_temp"] = (
+                        data["cool_target"] if data["mode"] == "cool" else data["heat_target"]
+                    )
+                    data["ctrl_raw"] = ctrl
+            except ValueError:
+                _LOGGER.warning("无法解析 Ctrl_Set: %s", ctrl)
 
         # 命名字段机型（含本地模式）：没有 Ctrl_Set，控制状态直接从命名字段取。
         # 云端与局域网返回的字段名一致，所以两种连接方式共用这段逻辑。

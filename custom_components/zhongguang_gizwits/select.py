@@ -13,7 +13,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, NAMED_MODE_ATTR, NAMED_MODE_MAP, NAMED_PRODUCT_KEY
+from .const import DOMAIN, NAMED_MODE_ATTR, NAMED_MODE_MAP
 from .coordinator import ZGCoordinator
 from .entity import ZGControlEntity
 
@@ -27,7 +27,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: ZGCoordinator = hass.data[DOMAIN][entry.entry_id]
-    if coordinator.product_key == NAMED_PRODUCT_KEY:
+    if coordinator.uses_named_fields:
         async_add_entities([ZGNamedModeSelect(coordinator, entry, "mode", "运行模式")])
     else:
         async_add_entities([ZGModeSelect(coordinator, entry, "mode", "运行模式")])

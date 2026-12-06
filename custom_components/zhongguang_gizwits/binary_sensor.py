@@ -14,7 +14,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import (
     DOMAIN,
     NAMED_BINARY_SENSORS,
-    NAMED_PRODUCT_KEY,
 )
 from .coordinator import ZGCoordinator
 from .entity import device_info
@@ -33,7 +32,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: ZGCoordinator = hass.data[DOMAIN][entry.entry_id]
-    if coordinator.product_key == NAMED_PRODUCT_KEY:
+    if coordinator.uses_named_fields:
         # 本机：补回云端在线，同时按 raw_attrs 命名字段生成第3页开关实体
         entities: list[BinarySensorEntity] = [
             ZGBinary(

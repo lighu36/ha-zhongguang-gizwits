@@ -8,8 +8,10 @@ from .const import DOMAIN, MANUFACTURER
 
 
 def device_info(coordinator) -> DeviceInfo:
+    # 本地模式手填 IP 时可能拿不到 DID，用 host 兜底，避免多台设备撞同一个标识。
+    ident = coordinator.did or (f"local-{coordinator.host}" if coordinator.host else "unknown")
     return DeviceInfo(
-        identifiers={(DOMAIN, coordinator.did)},
+        identifiers={(DOMAIN, ident)},
         name="中广两联供",
         manufacturer=MANUFACTURER,
         model="家用变频两联供",

@@ -200,8 +200,28 @@ def _flagged_ids(flags: bytes) -> list[int]:
     return ids
 
 
-def decode_body(body: bytes, byteorder: str = "big") -> dict[int, int]:
-    """解出 body 里的 {id: raw}。全量快照与增量上报共用这一套逻辑。"""
+BOOL_LAYOUT_BITMAP = "bitmap"   # 全量快照：固定 BOOL_BIT_BYTES 字节，bit 位置 = 数据点 id
+BOOL_LAYOUT_PACKED = "packed"   # 增量上报：紧凑位流，按本次置位的 bool 顺序排
+
+
+def decode_body(
+    body: bytes,
+    byteorder: str = "big",
+    bool_layout: str | None = None,
+) -> dict[int, int]:
+    """解出 body 里的 {id: raw}。
+
+    ⚠️ 本机固件对 bool 段用了**两套不同布局**（真机实测确认）：
+
+    - 全量快照（0x91 action 0x13）：值段 620 字节，bool 段是固定
+      ``BOOL_BIT_BYTES``(51) 字节的**大端位图**，字节内 LSB 优先，bit 位置直接
+      对应数据点 id（id7=Cmd_Power 在最后一字节的 bit7）。
+    - 增量上报（action 0x14）：bool 段是**紧凑位流**，宽度 = ceil(本次置位 bool
+      个数/8)，一个未上报的 bool 一个字节都不占。
+
+    早期实现统一按紧凑位流解，导致全量快照里的 ``Cmd_Power`` 被解成 0，
+    HA 里表现为「点开外机开关立刻回弹」。
+    """
     if len(body) < FLAG_BYTES:
         raise LanError(f"数据体过短（{len(body)} 字节）")
     flags = body[:FLAG_BYTES]
@@ -210,15 +230,29 @@ def decode_body(body: bytes, byteorder: str = "big") -> dict[int, int]:
     bool_ids = [i for i in ids if i <= DP_BOOL_MAX]
     num_ids = [i for i in ids if i > DP_BOOL_MAX]
 
+    if bool_layout is None:
+        # 没显式指定时按长度判断：全量快照的值段长度是固定 620 字节
+        bool_layout = (
+            BOOL_LAYOUT_BITMAP if len(vals) == FULL_VALUE_BYTES else BOOL_LAYOUT_PACKED
+        )
+
     out: dict[int, int] = {}
 
-    # bool 是连续位流（LSB 优先），跨字节不间断；末尾不足 8 位也占满一个字节
-    for idx, attr_id in enumerate(bool_ids):
-        byte_i = idx >> 3
-        if byte_i >= len(vals):
-            raise LanError("数据体被截断（bool 段）")
-        out[attr_id] = (vals[byte_i] >> (idx & 7)) & 1
-    off = (len(bool_ids) + 7) // 8
+    if bool_layout == BOOL_LAYOUT_BITMAP:
+        if len(vals) < BOOL_BIT_BYTES:
+            raise LanError("数据体被截断（bool 位图段）")
+        for attr_id in bool_ids:
+            byte_i = BOOL_BIT_BYTES - 1 - (attr_id >> 3)
+            out[attr_id] = (vals[byte_i] >> (attr_id & 7)) & 1
+        off = BOOL_BIT_BYTES
+    else:
+        # 紧凑位流（LSB 优先），跨字节不间断；末尾不足 8 位也占满一个字节
+        for idx, attr_id in enumerate(bool_ids):
+            byte_i = idx >> 3
+            if byte_i >= len(vals):
+                raise LanError("数据体被截断（bool 段）")
+            out[attr_id] = (vals[byte_i] >> (idx & 7)) & 1
+        off = (len(bool_ids) + 7) // 8
 
     for attr_id in num_ids:
         size = _size_of(attr_id)
@@ -632,7 +666,12 @@ class LanClient:
                     fut.set_result(body)
             elif action == ACTION_PUSH:
                 if self.on_push is not None:
-                    self.on_push(to_attrs(decode_body(body, self.byteorder)))
+                    # 主动上报是增量帧：bool 段为紧凑位流，与全量快照的位图不同。
+                    self.on_push(
+                        to_attrs(
+                            decode_body(body, self.byteorder, BOOL_LAYOUT_PACKED)
+                        )
+                    )
         elif cmd == CMD_CONTROL_ACK:
             if len(payload) < 4:
                 return
@@ -683,7 +722,8 @@ class LanClient:
             if self._full_fut is fut:
                 self._full_fut = None
             raise LanError(f"等待全量状态超时（{timeout:g}s）") from err
-        return decode_body(body, self.byteorder)
+        # 全量快照的 bool 段是固定 51 字节位图，与增量上报的紧凑位流不同。
+        return decode_body(body, self.byteorder, BOOL_LAYOUT_BITMAP)
 
     # -------------------------------------------------- 写
 
