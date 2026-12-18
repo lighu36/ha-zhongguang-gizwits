@@ -584,21 +584,27 @@ class LanClient:
     async def _async_read_frame(self, timeout: float) -> tuple[int, bytes]:
         """读一帧，返回 (cmd, payload)。"""
         assert self._reader is not None
-        head = await asyncio.wait_for(self._reader.readexactly(4), timeout)
-        if head != MAGIC:
-            raise LanError(f"帧头异常：{head.hex()}")
-        length = 0
-        shift = 0
-        while True:
-            byte = await asyncio.wait_for(self._reader.readexactly(1), timeout)
-            value = byte[0]
-            length |= (value & 0x7F) << shift
-            shift += 7
-            if not value & 0x80:
-                break
-            if shift > 28:
-                raise LanError("长度字段异常")
-        body = await asyncio.wait_for(self._reader.readexactly(length), timeout)
+        try:
+            head = await asyncio.wait_for(self._reader.readexactly(4), timeout)
+            if head != MAGIC:
+                raise LanError(f"帧头异常：{head.hex()}")
+            length = 0
+            shift = 0
+            while True:
+                byte = await asyncio.wait_for(self._reader.readexactly(1), timeout)
+                value = byte[0]
+                length |= (value & 0x7F) << shift
+                shift += 7
+                if not value & 0x80:
+                    break
+                if shift > 28:
+                    raise LanError("长度字段异常")
+            body = await asyncio.wait_for(self._reader.readexactly(length), timeout)
+        except asyncio.IncompleteReadError as err:
+            # 设备在握手/会话中途关闭连接：转成 LanError，避免上层按未知异常处理
+            raise LanError(
+                f"设备关闭了局域网连接（期望 {err.expected} 字节，实际读到 {len(err.partial)} 字节）"
+            ) from err
         if len(body) < 3:
             raise LanError("帧体过短")
         return struct.unpack(">H", body[1:3])[0], body[3:]

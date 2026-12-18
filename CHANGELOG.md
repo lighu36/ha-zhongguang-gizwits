@@ -9,6 +9,16 @@ HACS / Marketplace 按该字段判断更新。
 
 ---
 
+## 0.7.9
+
+**修复局域网握手阶段设备断连导致的未知错误**
+
+- `lan_client._async_read_frame`：捕获 `asyncio.IncompleteReadError` 并转为 `LanError`，
+  错误信息带上期望/实际字节数
+- 之前该异常会直接冒泡：配置流程显示“未知错误”，轮询时刷
+  `Unexpected error fetching zhongguang_gizwits data` traceback
+- 现在配置页会正常提示连接失败原因，轮询转为 `UpdateFailed` 并自动重连
+
 ## 0.7.8
 
 **目标水温改成单个滑块实体（按模式自动换量程）**
